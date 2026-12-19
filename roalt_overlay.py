@@ -1318,6 +1318,8 @@ class SongzaAltsApp:
         self._micro_grid_active: bool = False
         self._headless_limiter = _HeadlessCpuLimiter()
         self._headless_hwnds: set[int] = set()
+        self._headless_cloaked: set[int] = set()
+        self._headless_saved_exstyle: dict[int, int] = {}
         self._headless_manual_shown: set[int] = set()
         self._headless_saved_rects: dict[int, tuple[int, int, int, int]] = {}
         self._headless_last_wake_ts: dict[int, float] = {}
@@ -1879,9 +1881,9 @@ class SongzaAltsApp:
 
         self._hl_mode_btns: dict[str, GlassMiniButton] = {}
         mode_defs = [
-            ("turbo", "Turbo", "Full FPS while hidden (no CPU cap, no sleep) — fastest banner pulls & animations."),
-            ("fast", "Fast 5%", "Balanced hidden mode (5% CPU cap, stays awake) — smooth banner pulls/eggs with low CPU."),
-            ("ultra", "Ultra 2%", "Lowest CPU (~7% total) — minimizes + hides + 2% cap + Win11 Eco (best for AFK / 50–70+ alts)."),
+            ("turbo", "Turbo", "Off-screen cloak (awake, full FPS, no CPU cap) — fastest banner pulls & animations, hidden from screen & taskbar."),
+            ("fast", "Fast 5%", "Off-screen cloak (awake, 5% CPU cap) — smooth banner pulls/eggs with ZERO pause, hidden from screen & taskbar."),
+            ("ultra", "Ultra 2%", "Sleep hide (SW_MINIMIZE + SW_HIDE + 2% cap + Win11 Eco, ~7% CPU) — best for pure AFK / 50–70+ alts."),
         ]
         for mkey, mlabel, mtip in mode_defs:
             mb = GlassMiniButton(
@@ -3283,7 +3285,10 @@ class SongzaAltsApp:
         threading.Thread(target=worker, daemon=True).start()
 
     def _batch_hide_headless(self, items: list[tuple[int, int]]) -> int:
-        """Zero-spike batch hide supporting Ultra (minimize+hide+2% Eco), Fast (awake hide+5%), and Turbo (awake hide, no cap)."""
+        """Batch hide:
+        - Ultra: SW_MINIMIZE -> SW_HIDE + 2% Hard CPU Cap + Win11 Eco (~7% CPU, sleeps renderer).
+        - Fast / Turbo: Off-screen awake cloak (keeps WS_VISIBLE=1 off-screen + WS_EX_TOOLWINDOW hides taskbar)
+          so Roblox RenderStepped/banner pulls/eggs NEVER pause while still invisible on screen & taskbar!"""
         u32 = ctypes.windll.user32
         if not items:
             return 0
@@ -3291,51 +3296,63 @@ class SongzaAltsApp:
         class RECT(ctypes.Structure):
             _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long), ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
 
-        use_minimize = (self.headless_mode == "ultra")
+        GWL_EXSTYLE = -20
+        WS_EX_TOOLWINDOW = 0x00000080
+        WS_EX_APPWINDOW = 0x00040000
+        use_ultra_sleep = (self.headless_mode == "ultra")
         now_m = time.monotonic()
         vx = u32.GetSystemMetrics(76)
         vw = u32.GetSystemMetrics(78) or u32.GetSystemMetrics(0)
-        off_x = vx + vw + 80
+        off_x = vx + vw + 120
         valid: list[tuple[int, int]] = []
-        woke_offscreen: list[tuple[int, Optional[tuple[int, int, int, int]]]] = []
         with self._headless_pulse_lock:
-            # Phase 1: Save rects & apply mode CPU/Eco profile
             for hwnd, pid in items:
                 if not u32.IsWindow(hwnd):
                     continue
-                if u32.IsWindowVisible(hwnd) and not u32.IsIconic(hwnd) and not u32.IsZoomed(hwnd):
+                if (
+                    hwnd not in self._headless_cloaked
+                    and u32.IsWindowVisible(hwnd)
+                    and not u32.IsIconic(hwnd)
+                    and not u32.IsZoomed(hwnd)
+                ):
                     rc = RECT()
                     if u32.GetWindowRect(hwnd, ctypes.byref(rc)):
                         w, h = rc.right - rc.left, rc.bottom - rc.top
-                        if w >= 100 and h >= 80:
+                        if w >= 100 and h >= 80 and rc.left < vx + vw:
                             self._headless_saved_rects[hwnd] = (rc.left, rc.top, w, h)
                 self._apply_headless_perf_for_mode(pid)
-                if use_minimize:
+                if use_ultra_sleep:
+                    self._headless_cloaked.discard(hwnd)
                     if not u32.IsIconic(hwnd):
-                        u32.ShowWindow(hwnd, 6)  # SW_MINIMIZE -> native Roblox render throttle (~7% total CPU)
+                        u32.ShowWindow(hwnd, 6)  # SW_MINIMIZE -> native Roblox render throttle (~7% CPU)
                 else:
-                    # Fast / Turbo: if previously minimized by Ultra mode, wake off-screen so Roblox exits sleep-throttle!
-                    if u32.IsIconic(hwnd):
-                        saved = self._headless_saved_rects.get(hwnd)
-                        ow, oh = (saved[2], saved[3]) if saved else (640, 480)
-                        oy = max(0, saved[1]) if saved else 40
-                        _set_window_normal_rect(hwnd, off_x, oy, ow, oh)
-                        u32.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE off-screen (zero flash, zero focus steal)
-                        woke_offscreen.append((hwnd, saved))
+                    # Fast / Turbo: Off-Screen Awake Cloak (zero pause for banner pulls/animations!)
+                    saved = self._headless_saved_rects.get(hwnd)
+                    ow, oh = (saved[2], saved[3]) if saved else (420, 320)
+                    oy = max(0, saved[1]) if saved else 40
+                    if hwnd not in self._headless_saved_exstyle:
+                        self._headless_saved_exstyle[hwnd] = int(u32.GetWindowLongW(hwnd, GWL_EXSTYLE))
+                    ex = self._headless_saved_exstyle[hwnd]
+                    new_ex = (ex | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW
+                    # Brief SW_HIDE -> SetWindowLongW -> SW_SHOWNOACTIVATE off-screen removes taskbar button cleanly while keeping WS_VISIBLE=1!
+                    u32.ShowWindow(hwnd, 0)
+                    u32.SetWindowLongW(hwnd, GWL_EXSTYLE, new_ex)
+                    _set_window_normal_rect(hwnd, off_x, oy, ow, oh, preserve_show=False)
+                    u32.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE (awake, un-minimized, zero focus steal!)
+                    u32.SetWindowPos(hwnd, 0, off_x, oy, ow, oh, 0x0004 | 0x0010 | 0x0400 | 0x4000)
+                    self._headless_cloaked.add(hwnd)
                 valid.append((hwnd, pid))
 
             if not valid:
                 return 0
 
-            if use_minimize:
+            if use_ultra_sleep:
                 time.sleep(0.12 if len(valid) > 1 else 0.04)
-            elif woke_offscreen:
-                time.sleep(0.08)
 
-            # Phase 2: SW_HIDE removes every client from screen & taskbar (Apps 0)
             for hwnd, _pid in valid:
                 if u32.IsWindow(hwnd):
-                    u32.ShowWindow(hwnd, 0)  # SW_HIDE
+                    if use_ultra_sleep:
+                        u32.ShowWindow(hwnd, 0)  # SW_HIDE
                     self._headless_hwnds.add(hwnd)
                     self._headless_manual_shown.discard(hwnd)
                     self._headless_last_wake_ts.setdefault(hwnd, now_m)
@@ -3343,16 +3360,25 @@ class SongzaAltsApp:
                     existing_b = self._badge_windows.get(hwnd)
                     if existing_b:
                         self.root.after(0, lambda bw=existing_b[0]: bw.withdraw() if bw.winfo_exists() else None)
-            for hwnd, saved in woke_offscreen:
-                if saved and u32.IsWindow(hwnd):
-                    _set_window_normal_rect(hwnd, saved[0], saved[1], saved[2], saved[3])
 
-        # Phase 3: Staggered RAM trim 1.6s later (zero hard page-fault CPU spike!)
-        self._schedule_staggered_ram_trim([p for _h, p in valid], initial_delay=1.6)
+        # Only run staggered RAM trim in Ultra/Fast (skip in Turbo so zero page-fault stutter during banner pulls)
+        if self.headless_mode != "turbo":
+            self._schedule_staggered_ram_trim([p for _h, p in valid], initial_delay=1.6)
         return len(valid)
 
+    def _restore_exstyle_if_cloaked(self, hwnd: int) -> None:
+        u32 = ctypes.windll.user32
+        self._headless_cloaked.discard(hwnd)
+        orig_ex = self._headless_saved_exstyle.pop(hwnd, None)
+        if orig_ex is not None and u32.IsWindow(hwnd):
+            try:
+                u32.ShowWindow(hwnd, 0)
+                u32.SetWindowLongW(hwnd, -20, orig_ex)
+            except Exception:
+                pass
+
     def _batch_show_headless(self, items: list[tuple[int, int]], manual: bool = False, will_tile: bool = True) -> int:
-        """Instant parallel show: lifts CPU caps on all PIDs first, then calls non-blocking ShowWindowAsync across all windows."""
+        """Instant parallel show: lifts CPU caps on all PIDs first, restores exstyle if cloaked, then ShowWindowAsync."""
         u32 = ctypes.windll.user32
         if not items:
             return 0
@@ -3376,13 +3402,15 @@ class SongzaAltsApp:
             if not valid:
                 return 0
 
-            # Phase 2: Fire non-blocking ShowWindowAsync to all windows simultaneously (~5ms for 70 clients!)
+            # Phase 2: Restore taskbar exstyle (if off-screen cloaked) and fire non-blocking ShowWindowAsync!
             for hwnd, _pid in valid:
+                was_cloaked = hwnd in self._headless_cloaked
+                self._restore_exstyle_if_cloaked(hwnd)
                 saved = self._headless_saved_rects.pop(hwnd, None)
-                if not will_tile and saved:
+                if saved and (not will_tile or was_cloaked):
                     _set_window_normal_rect(hwnd, saved[0], saved[1], saved[2], saved[3], preserve_show=False)
                 u32.ShowWindowAsync(hwnd, 9 if u32.IsIconic(hwnd) else 5)
-                if not will_tile and saved:
+                if saved and (not will_tile or was_cloaked):
                     sx, sy, cw, ch = saved
                     u32.SetWindowPos(hwnd, 0, sx, sy, cw, ch, 0x0004 | 0x0010 | 0x0400 | 0x4000)
         return len(valid)
@@ -3398,6 +3426,7 @@ class SongzaAltsApp:
 
         with self._headless_pulse_lock:
             self._headless_hwnds.discard(hwnd)
+            self._restore_exstyle_if_cloaked(hwnd)
             if manual:
                 self._headless_manual_shown.add(hwnd)
                 # Unpin from micro-grid layout guard so manually viewing a single client never snaps/shrinks it back
@@ -3548,6 +3577,9 @@ class SongzaAltsApp:
                     # Prune closed windows from tracking sets
                     for stale in list(self._headless_hwnds - live_hwnds):
                         self._headless_hwnds.discard(stale)
+                    for stale in list(self._headless_cloaked - live_hwnds):
+                        self._headless_cloaked.discard(stale)
+                        self._headless_saved_exstyle.pop(stale, None)
                     for stale in list(self._headless_manual_shown - live_hwnds):
                         self._headless_manual_shown.discard(stale)
                     for stale in list(self._headless_saved_rects.keys()):
@@ -3562,20 +3594,20 @@ class SongzaAltsApp:
                     now_m = time.monotonic()
                     to_hide_batch: list[tuple[int, int]] = []
                     to_trim_pids: list[int] = []
-                    cap_pct = self._headless_target_cpu_cap()
                     for hwnd, pid, _title in wins:
                         first_ts = self._headless_first_seen_ts.setdefault(hwnd, now_m)
                         is_vis = bool(u32.IsWindowVisible(hwnd))
+                        is_cloaked = hwnd in self._headless_cloaked
                         if self.headless_enabled and hwnd != self._pulsing_hwnd and hwnd not in self._headless_manual_shown:
-                            if is_vis:
+                            if is_vis and not is_cloaked:
                                 # Re-hide immediately if previously hidden (e.g. RoALT popped it); 8s grace for brand-new clients
                                 if hwnd in self._headless_hwnds or (now_m - first_ts) >= 8.0:
                                     to_hide_batch.append((hwnd, pid))
                             else:
                                 self._headless_hwnds.add(hwnd)
                                 self._apply_headless_perf_for_mode(pid)
-                                # Periodic staggered RAM trim every 5 mins on already-hidden headless clients
-                                if now_m - self._headless_last_trim_ts.get(hwnd, 0.0) >= 300.0:
+                                # Periodic staggered RAM trim every 5 mins on Ultra/Fast headless clients (skip in Turbo)
+                                if self.headless_mode != "turbo" and now_m - self._headless_last_trim_ts.get(hwnd, 0.0) >= 300.0:
                                     to_trim_pids.append(pid)
                                     self._headless_last_trim_ts[hwnd] = now_m
 
@@ -4889,11 +4921,17 @@ class SongzaAltsApp:
                 use_min = (self.headless_mode == "ultra")
                 rehide_list: list[tuple[int, int, Optional[tuple[int, int, int, int]]]] = []
                 for hwnd, pid, was_hidden, orig_rect, _cx, _cy in active:
-                    still_headless = was_hidden and (
+                    still_headless = (
                         hwnd in self._headless_hwnds
                         or (self.headless_enabled and hwnd not in self._headless_manual_shown)
                     )
-                    if still_headless:
+                    if still_headless and hwnd in self._headless_cloaked:
+                        # Fast / Turbo off-screen cloaked window: keep WS_VISIBLE=1 off-screen so banner pulls never pause!
+                        try:
+                            self._apply_headless_perf_for_mode(pid)
+                        except Exception:
+                            pass
+                    elif was_hidden and still_headless:
                         try:
                             self._apply_headless_perf_for_mode(pid)
                             if use_min:
@@ -4954,7 +4992,9 @@ class SongzaAltsApp:
                         hwnd in self._headless_hwnds
                         or (self.headless_enabled and hwnd not in self._headless_manual_shown)
                     )
-                    if still_headless:
+                    if still_headless and hwnd in self._headless_cloaked:
+                        self._apply_headless_perf_for_mode(pid)
+                    elif still_headless:
                         self._apply_headless_perf_for_mode(pid)
                         if self.headless_mode == "ultra":
                             u32.ShowWindow(hwnd, 6)  # SW_MINIMIZE -> native Roblox throttle
