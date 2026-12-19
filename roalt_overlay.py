@@ -3432,18 +3432,8 @@ class SongzaAltsApp:
                         is_vis = bool(u32.IsWindowVisible(hwnd))
                         if self.headless_enabled and hwnd != self._pulsing_hwnd and hwnd not in self._headless_manual_shown:
                             if is_vis:
-                                # If user (or RoALT) manually unhid an already-headless window to inspect it, RESPECT IT!
-                                if hwnd in self._headless_hwnds:
-                                    self._headless_hwnds.discard(hwnd)
-                                    self._headless_manual_shown.add(hwnd)
-                                    self._last_tile_layout.pop(hwnd, None)
-                                    if pid:
-                                        self._headless_limiter.set_cap(pid, None)
-                                        if self.custom_cpu_cap is None:
-                                            _set_process_headless_perf(pid, enable=False, trim_ram=False)
-                                    continue
-                                # Give brand-new Roblox windows an 8s initial load grace so D3D/game join never stalls
-                                if (now_m - first_ts) >= 8.0:
+                                # Re-hide immediately if previously hidden (e.g. RoALT popped it); 8s grace for brand-new clients
+                                if hwnd in self._headless_hwnds or (now_m - first_ts) >= 8.0:
                                     to_hide_batch.append((hwnd, pid))
                             else:
                                 self._headless_hwnds.add(hwnd)
