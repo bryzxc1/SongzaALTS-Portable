@@ -3752,13 +3752,13 @@ class SongzaAltsApp:
                 pass
 
     def _batch_show_headless(self, items: list[tuple[int, int]], manual: bool = False, will_tile: bool = True) -> int:
-        """Instant parallel show: lifts CPU caps on all PIDs first, restores exstyle if cloaked, then ShowWindowAsync."""
+        """Instant parallel show: ALWAYS lifts Ultra hard CPU cap & EcoQoS so visible windows never freeze or disconnect."""
         u32 = ctypes.windll.user32
         if not items:
             return 0
         valid: list[tuple[int, int]] = []
+        # Update shared state under lock briefly, then do Win32 calls without holding pulse lock
         with self._headless_pulse_lock:
-            # Phase 1: Lift all Job Object CPU caps & EcoQoS first so every Roblox process wakes in parallel!
             for hwnd, pid in items:
                 if not u32.IsWindow(hwnd):
                     continue
@@ -3767,30 +3767,33 @@ class SongzaAltsApp:
                     self._headless_manual_shown.add(hwnd)
                 else:
                     self._headless_manual_shown.discard(hwnd)
-                if pid:
-                    keep_cap = self.custom_cpu_cap if self.custom_cpu_cap is not None else None
-                    self._headless_limiter.set_cap(pid, keep_cap)
-                    if self.custom_cpu_cap is None:
-                        _set_process_headless_perf(pid, enable=False, trim_ram=False)
                 valid.append((hwnd, pid))
 
-            if not valid:
-                return 0
+        if not valid:
+            return 0
 
-            # Phase 2: Restore taskbar exstyle (if off-screen cloaked) and stagger ShowWindowAsync slightly to avoid 26-way DWM spike!
-            stagger_s = 0.018 if len(valid) > 4 else 0.0
-            for hwnd, _pid in valid:
-                was_cloaked = hwnd in self._headless_cloaked
-                self._restore_exstyle_if_cloaked(hwnd)
-                saved = self._headless_saved_rects.pop(hwnd, None)
-                if saved and (not will_tile or was_cloaked):
-                    _set_window_normal_rect(hwnd, saved[0], saved[1], saved[2], saved[3], preserve_show=False)
-                u32.ShowWindowAsync(hwnd, 9 if u32.IsIconic(hwnd) else 5)
-                if saved and (not will_tile or was_cloaked):
-                    sx, sy, cw, ch = saved
-                    u32.SetWindowPos(hwnd, 0, sx, sy, cw, ch, 0x0004 | 0x0010 | 0x0400 | 0x4000)
-                if stagger_s:
-                    time.sleep(stagger_s)
+        # Phase 1: Lift Ultra Job Object hard cap & EcoQoS so every visible client wakes cleanly (never stuck in Ultra!)
+        for _hwnd, pid in valid:
+            if pid:
+                self._headless_limiter.set_cap(pid, None)
+                _set_process_headless_perf(pid, enable=False, trim_ram=False)
+
+        # Phase 2: Restore taskbar exstyle (if off-screen cloaked) and stagger ShowWindowAsync slightly (12ms)
+        stagger_s = 0.012 if len(valid) > 4 else 0.0
+        for hwnd, _pid in valid:
+            if not u32.IsWindow(hwnd):
+                continue
+            was_cloaked = hwnd in self._headless_cloaked
+            self._restore_exstyle_if_cloaked(hwnd)
+            saved = self._headless_saved_rects.pop(hwnd, None)
+            if saved and (not will_tile or was_cloaked):
+                _set_window_normal_rect(hwnd, saved[0], saved[1], saved[2], saved[3], preserve_show=False)
+            u32.ShowWindowAsync(hwnd, 9 if u32.IsIconic(hwnd) else 5)
+            if saved and (not will_tile or was_cloaked):
+                sx, sy, cw, ch = saved
+                u32.SetWindowPos(hwnd, 0, sx, sy, cw, ch, 0x0004 | 0x0010 | 0x0400 | 0x4000)
+            if stagger_s:
+                time.sleep(stagger_s)
         return len(valid)
 
     def _set_hwnd_headless(self, hwnd: int, pid: int, hide: bool, manual: bool = False) -> bool:
@@ -3847,39 +3850,40 @@ class SongzaAltsApp:
 
     def _act_toggle_headless(self) -> str:
         if not self.headless_enabled:
+            self.headless_enabled = True
+            self._save_settings()
+            self.root.after(0, self._sync_headless_toggles_ui)
             return self._act_headless_hide_all()
         return self._act_headless_show_all()
 
     def _act_headless_hide_all(self) -> str:
-        self.headless_enabled = True
-        self._save_settings()
-        self.root.after(0, self._sync_headless_toggles_ui)
+        # Manual Hide All: hides open windows WITHOUT forcing Auto-Hide toggle ON
         self._micro_grid_active = False
         self._headless_manual_shown.clear()
         wins = self._collect_roblox_windows_detailed()
         hidden = self._batch_hide_headless([(h, p) for h, p, _t in wins])
         self._sync_roalt_limits_for_headless_mode()
         self._headless_wake_evt.set()
-        return f"Headless ON ({hidden}/{len(wins)} hidden • {self._headless_mode_tag()})"
+        return f"Hidden {hidden}/{len(wins)} ({self._headless_mode_tag()})"
 
     def _act_headless_show_all(self) -> str:
+        # Turn Auto-Hide OFF immediately so background scanner can never re-hide shown windows
         self.headless_enabled = False
         self._save_settings()
         self.root.after(0, self._sync_headless_toggles_ui)
         self._headless_manual_shown.clear()
         wins = self._collect_roblox_windows_detailed()
         shown = self._batch_show_headless([(h, p) for h, p, _t in wins], manual=False, will_tile=True)
-        self._sync_roalt_limits_for_headless_mode()
         self._headless_wake_evt.set()
         if shown > 0:
-            time.sleep(0.15)
+            time.sleep(0.18)
             try:
                 self._act_tile(True)
             except Exception:
                 pass
         if self.badges_enabled:
             self.root.after(80, self._refresh_badges_now)
-        return f"Headless OFF (shown & aligned {shown})"
+        return f"Shown & restored {shown}/{len(wins)}"
 
     def _act_toggle_single_headless(self, hwnd: int, pid: int, label: str) -> str:
         u32 = ctypes.windll.user32
