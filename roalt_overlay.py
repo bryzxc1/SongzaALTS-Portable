@@ -1260,6 +1260,13 @@ class GlassTooltip:
             py = y if (y + h + 10 <= sh) else max(8, y - h - 24)
             tw.geometry(f"{w}x{h}+{px}+{py}")
             apply_win11_glass(tw)
+            tw.attributes("-topmost", True)
+            tw.lift()
+            try:
+                tw_hwnd = ctypes.windll.user32.GetParent(tw.winfo_id()) or tw.winfo_id()
+                ctypes.windll.user32.SetWindowPos(tw_hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0040)
+            except Exception:
+                pass
             self._win = tw
         except Exception:
             pass
