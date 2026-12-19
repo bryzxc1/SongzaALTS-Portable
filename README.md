@@ -5,7 +5,7 @@ A lightweight, zero-dependency Windows 10/11 glass overlay for managing **30–7
 ## Features
 
 - **Headless Manager (OS-Level, Anti-Tamper Safe)**
-  - Auto-hides Roblox windows (`SW_HIDE`) on a configurable scan interval (`2–120s`) with an **8s launch grace** so new clients load cleanly.
+  - Auto-hides Roblox windows using a zero-spike sequence (**nested Win32 Job Object 2% Hard CPU Cap** + **Win11 Efficiency Mode** → `SW_MINIMIZE` native render throttle → `SW_HIDE` → staggered RAM trim) with an **8s launch grace** so new clients load cleanly.
   - Applies Windows **BelowNormal priority**, **Win10/11 Efficiency Mode (EcoQoS)**, and periodic **RAM Working Set trim** per hidden client — zero binary patching or memory injection.
   - Click any client row in **Tuning → Headless Manager** to toggle individual accounts between `hidden` and `shown`, or use **Hide / Show All**.
   - Automatically restores all hidden windows back to visible on exit so no client is ever left orphaned.
@@ -17,7 +17,7 @@ A lightweight, zero-dependency Windows 10/11 glass overlay for managing **30–7
   - Auto-syncs teams, renames, account lists, and window team badges with RoALT (plus a manual `↻ Sync` button).
   - Sequential **Multi-Team Queue** with custom delay (`sec` / `min`), **Drop Banner & Reconnect**, and **Auto-Heal** for stuck/4s-crash launches.
 - **Live Tuning & Window Controls**
-  - **Tile Grid** & **Micro Grid** (10/row, grouped by team), **FPS Limit**, **Live CPU Cap %**, **Free RAM** (works even without RoALT), **Quick Profiles**, **Global Hotkeys**, and **Start with Windows**.
+  - **Tile Grid** & **Micro Grid** (responsive **8/row**, grouped by team, auto-reflows when clients join/leave), **FPS Limit**, **Live CPU Cap %**, **Free RAM** (works even without RoALT), **Quick Profiles**, **Global Hotkeys**, and **Start with Windows**.
 
 ## Requirements
 

@@ -118,8 +118,8 @@ def _trim_process_ram(pid: int) -> bool:
         k32.CloseHandle(h)
 
 
-def _set_process_headless_perf(pid: int, enable: bool) -> bool:
-    """Apply/revert OS-level Win11 Efficiency Mode (EcoQoS + IDLE_PRIORITY_CLASS) and RAM trim (zero binary patching)."""
+def _set_process_headless_perf(pid: int, enable: bool, trim_ram: bool = False) -> bool:
+    """Apply/revert OS-level Win11 Efficiency Mode (EcoQoS + IDLE_PRIORITY_CLASS) and optional RAM trim."""
     if not pid or pid <= 0:
         return False
     k32 = ctypes.windll.kernel32
@@ -150,7 +150,7 @@ def _set_process_headless_perf(pid: int, enable: bool) -> bool:
             k32.SetProcessInformation(h, 4, ctypes.byref(st), ctypes.sizeof(st))
         except Exception:
             pass
-        if enable:
+        if enable and trim_ram:
             try:
                 k32.SetProcessWorkingSetSize.argtypes = [wt.HANDLE, ctypes.c_size_t, ctypes.c_size_t]
                 k32.SetProcessWorkingSetSize.restype = wt.BOOL
@@ -162,6 +162,118 @@ def _set_process_headless_perf(pid: int, enable: bool) -> bool:
         return ok
     finally:
         k32.CloseHandle(h)
+
+
+class _HeadlessCpuLimiter:
+    """OS-level Win32 nested Job Object Hard CPU Cap per headless PID (zero binary patching, never kills on close)."""
+
+    class _CPU_RATE_INFO(ctypes.Structure):
+        _fields_ = [("ControlFlags", wt.DWORD), ("CpuRate", wt.DWORD)]
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._jobs: dict[int, int] = {}
+        k32 = ctypes.windll.kernel32
+        k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wt.LPCWSTR]
+        k32.CreateJobObjectW.restype = wt.HANDLE
+        k32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+        k32.OpenProcess.restype = wt.HANDLE
+        k32.AssignProcessToJobObject.argtypes = [wt.HANDLE, wt.HANDLE]
+        k32.AssignProcessToJobObject.restype = wt.BOOL
+        k32.SetInformationJobObject.argtypes = [wt.HANDLE, wt.INT, ctypes.c_void_p, wt.DWORD]
+        k32.SetInformationJobObject.restype = wt.BOOL
+        k32.CloseHandle.argtypes = [wt.HANDLE]
+        k32.CloseHandle.restype = wt.BOOL
+
+    def set_cap(self, pid: int, cap_pct: Optional[int]) -> bool:
+        """Apply a hard CPU % cap (1-100) or remove it (None) for a PID."""
+        if not pid or pid <= 0:
+            return False
+        k32 = ctypes.windll.kernel32
+        with self._lock:
+            job = self._jobs.get(int(pid))
+            if cap_pct is None:
+                if not job:
+                    return True
+                try:
+                    info = self._CPU_RATE_INFO(0, 0)
+                    return bool(k32.SetInformationJobObject(job, 15, ctypes.byref(info), ctypes.sizeof(info)))
+                except Exception:
+                    return False
+
+            pct = max(1, min(100, int(cap_pct)))
+            if not job:
+                h = k32.OpenProcess(0x0100 | 0x0001 | 0x1000, False, int(pid))  # SET_QUOTA | TERMINATE | QUERY_LIMITED
+                if not h:
+                    return False
+                try:
+                    job = k32.CreateJobObjectW(None, None)
+                    if not job:
+                        return False
+                    if not k32.AssignProcessToJobObject(job, h):
+                        k32.CloseHandle(job)
+                        return False
+                    self._jobs[int(pid)] = int(job)
+                finally:
+                    k32.CloseHandle(h)
+            try:
+                # JOB_OBJECT_CPU_RATE_CONTROL_ENABLE (0x1) | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP (0x4)
+                info = self._CPU_RATE_INFO(0x1 | 0x4, pct * 100)
+                return bool(k32.SetInformationJobObject(job, 15, ctypes.byref(info), ctypes.sizeof(info)))
+            except Exception:
+                return False
+
+    def prune(self, live_pids: set[int]) -> None:
+        k32 = ctypes.windll.kernel32
+        with self._lock:
+            for pid in list(self._jobs.keys()):
+                if pid not in live_pids:
+                    job = self._jobs.pop(pid, None)
+                    if job:
+                        try:
+                            k32.CloseHandle(job)
+                        except Exception:
+                            pass
+
+    def clear_all(self) -> None:
+        k32 = ctypes.windll.kernel32
+        with self._lock:
+            for job in self._jobs.values():
+                try:
+                    info = self._CPU_RATE_INFO(0, 0)
+                    k32.SetInformationJobObject(job, 15, ctypes.byref(info), ctypes.sizeof(info))
+                    k32.CloseHandle(job)
+                except Exception:
+                    pass
+            self._jobs.clear()
+
+
+class _WINDOWPLACEMENT(ctypes.Structure):
+    _fields_ = [
+        ("length", wt.UINT),
+        ("flags", wt.UINT),
+        ("showCmd", wt.UINT),
+        ("ptMinPosition", wt.POINT),
+        ("ptMaxPosition", wt.POINT),
+        ("rcNormalPosition", wt.RECT),
+    ]
+
+
+def _set_window_normal_rect(hwnd: int, x: int, y: int, w: int, h: int) -> bool:
+    """Update a window's restored rcNormalPosition even while minimized/hidden (prevents -32000 coords & screen flash)."""
+    try:
+        u32 = ctypes.windll.user32
+        wp = _WINDOWPLACEMENT()
+        wp.length = ctypes.sizeof(_WINDOWPLACEMENT)
+        if not u32.GetWindowPlacement(hwnd, ctypes.byref(wp)):
+            return False
+        wp.rcNormalPosition.left = int(x)
+        wp.rcNormalPosition.top = int(y)
+        wp.rcNormalPosition.right = int(x + max(120, w))
+        wp.rcNormalPosition.bottom = int(y + max(90, h))
+        return bool(u32.SetWindowPlacement(hwnd, ctypes.byref(wp)))
+    except Exception:
+        return False
 
 
 def hex_to_rgb(h: str) -> tuple[int, int, int]:
@@ -1178,6 +1290,8 @@ class SongzaAltsApp:
 
         self._badge_windows: dict[int, tuple[tk.Toplevel, tk.Label, tk.Label, str, int]] = {}
         self._last_tile_layout: dict[int, tuple[int, int, int, int]] = {}
+        self._micro_grid_active: bool = False
+        self._headless_limiter = _HeadlessCpuLimiter()
         self._headless_hwnds: set[int] = set()
         self._headless_manual_shown: set[int] = set()
         self._headless_saved_rects: dict[int, tuple[int, int, int, int]] = {}
@@ -1444,9 +1558,9 @@ class SongzaAltsApp:
             (0, 0, "⊞", "Tile Grid", "Group by Team", "#F5F7FF", self.IOS_BLUE,
              "Arranges all Roblox windows in a clean grid grouped by Team (1–4 Team 1, 5–8 Team 2).",
              lambda: self._run_action("Team-tiling…", self._act_tile, False)),
-            (0, 1, "▦", "Micro Grid", "10/row • 2px gap", "#F5F7FF", self.IOS_BLUE,
-             "Packs 10 Roblox windows per row with a tight 2px gap, grouped by Team (fits up to 50 alts on 1 screen).",
-             lambda: self._run_action("Micro team-tiling…", self._act_tile, True)),
+            (0, 1, "▦", "Micro Grid", "8/row • 2px gap", "#F5F7FF", self.IOS_BLUE,
+             "Responsive 8-per-row grid with a tight 2px gap, grouped by Team (auto-resizes as clients join/leave).",
+             lambda: self._run_action("Micro team-tiling (8/row)…", self._act_tile, True)),
             (1, 0, "▁", "Hide All", "Minimize all", "#F5F7FF", "#64748B",
              "Minimizes every Roblox window (note: for long AFK, keep windows open in Micro Grid so Anti-AFK stays 100% awake).",
              lambda: self._run_action("Hiding all windows…", self._act_window, "minimize")),
@@ -1469,13 +1583,13 @@ class SongzaAltsApp:
             self.tip.attach(b, tip_txt)
 
         afk_pill = GlassPillAction(
-            parent, icon="☾", title="AFK Farm Mode", right_tag="10/row • Auto Cap • 2x F13",
+            parent, icon="☾", title="AFK Farm Mode", right_tag="8/row • Auto Cap • 2x F13",
             command=lambda: self._run_action("Applying No-Sleep AFK Mode…", self._act_afk_mode),
             parent_bg=self.BG, fill_idle="#1A2840", fill_hover="#233759",
             border_idle="#365585", border_hover=self.IOS_SKY, accent=self.IOS_SKY, height=38,
         )
         afk_pill.pack(fill="x", pady=(6, 4))
-        self.tip.attach(afk_pill, "Best zero-kick AFK combo: 10-per-row Micro Grid (keeps windows awake), applies your exact Tuning CPU Cap % (1–100%), Free RAM, and FPS-adaptive 2x F13 Anti-AFK.")
+        self.tip.attach(afk_pill, "Best zero-kick AFK combo: 8-per-row Micro Grid (or Headless if ON), applies Tuning CPU Cap %, Free RAM, and FPS-adaptive 2x F13 Anti-AFK.")
 
         util_row = tk.Frame(parent, bg=self.BG)
         util_row.pack(fill="x", pady=(1, 6))
@@ -3034,53 +3148,113 @@ class SongzaAltsApp:
 
     # ==================== HEADLESS MANAGER ENGINE ====================
 
-    def _set_hwnd_headless(self, hwnd: int, pid: int, hide: bool, manual: bool = False) -> bool:
-        """Hide/show a Roblox window cleanly (SW_HIDE/SW_SHOW) + apply OS-level EcoQoS/BelowNormal/RAM trim."""
+    def _headless_target_cpu_cap(self) -> int:
+        """Hard OS CPU cap % for hidden headless clients (uses Tuning cap if <=2%, otherwise 2% max)."""
+        if self.custom_cpu_cap is not None:
+            return max(1, min(2, int(self.custom_cpu_cap)))
+        return 2
+
+    def _schedule_staggered_ram_trim(self, pids: list[int], initial_delay: float = 1.6) -> None:
+        """Defer & stagger Working Set trims (35ms/PID) so hiding 26-70 clients never causes a page-fault CPU spike."""
+        uniq = [int(p) for p in dict.fromkeys(pids) if p and p > 0]
+        if not uniq:
+            return
+
+        def worker():
+            if self._headless_scan_stop_evt.wait(initial_delay):
+                return
+            for p in uniq:
+                if self._headless_scan_stop_evt.is_set():
+                    break
+                _trim_process_ram(p)
+                if self._headless_scan_stop_evt.wait(0.035):
+                    break
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _batch_hide_headless(self, items: list[tuple[int, int]]) -> int:
+        """Zero-spike batch hide: Hard CPU Cap + EcoQoS -> SW_MINIMIZE (native Roblox render throttle) -> SW_HIDE -> staggered RAM trim."""
         u32 = ctypes.windll.user32
-        if not u32.IsWindow(hwnd):
-            return False
+        if not items:
+            return 0
 
         class RECT(ctypes.Structure):
             _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long), ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
 
+        cap_pct = self._headless_target_cpu_cap()
+        now_m = time.monotonic()
+        valid: list[tuple[int, int]] = []
         with self._headless_pulse_lock:
-            if hide:
+            # Phase 1: Save rects, apply Job Object Hard CPU Cap + Win11 Efficiency Mode, then SW_MINIMIZE (stops D3D spin!)
+            for hwnd, pid in items:
+                if not u32.IsWindow(hwnd):
+                    continue
                 if u32.IsWindowVisible(hwnd) and not u32.IsIconic(hwnd) and not u32.IsZoomed(hwnd):
                     rc = RECT()
                     if u32.GetWindowRect(hwnd, ctypes.byref(rc)):
                         w, h = rc.right - rc.left, rc.bottom - rc.top
                         if w >= 100 and h >= 80:
                             self._headless_saved_rects[hwnd] = (rc.left, rc.top, w, h)
-                # Shrink render surface to 160x120 before SW_HIDE so D3D/Vulkan renders 25x fewer pixels!
-                u32.SetWindowPos(hwnd, 0, 0, 0, 160, 120, 0x0002 | 0x0004 | 0x0010 | 0x0400)
-                u32.ShowWindow(hwnd, 0)  # SW_HIDE
-                self._headless_hwnds.add(hwnd)
-                self._headless_manual_shown.discard(hwnd)
-                now_m = time.monotonic()
-                self._headless_last_wake_ts.setdefault(hwnd, now_m)
-                self._headless_last_trim_ts[hwnd] = now_m
-                _set_process_headless_perf(pid, enable=True)
-                existing_b = self._badge_windows.get(hwnd)
-                if existing_b:
-                    self.root.after(0, lambda bw=existing_b[0]: bw.withdraw() if bw.winfo_exists() else None)
-                return True
-            else:
-                self._headless_hwnds.discard(hwnd)
-                if manual:
-                    self._headless_manual_shown.add(hwnd)
-                else:
+                if pid:
+                    self._headless_limiter.set_cap(pid, cap_pct)
+                    _set_process_headless_perf(pid, enable=True, trim_ram=False)
+                if not u32.IsIconic(hwnd):
+                    u32.ShowWindow(hwnd, 6)  # SW_MINIMIZE -> triggers WM_SIZE(SIZE_MINIMIZED) render throttle
+                valid.append((hwnd, pid))
+
+            if not valid:
+                return 0
+
+            # Single brief settle for the whole batch so Roblox enters SIZE_MINIMIZED throttle before SW_HIDE
+            time.sleep(0.12 if len(valid) > 1 else 0.04)
+
+            # Phase 2: SW_HIDE removes every client from taskbar (Apps 0) while staying minimized/throttled
+            for hwnd, _pid in valid:
+                if u32.IsWindow(hwnd):
+                    u32.ShowWindow(hwnd, 0)  # SW_HIDE
+                    self._headless_hwnds.add(hwnd)
                     self._headless_manual_shown.discard(hwnd)
-                if u32.IsIconic(hwnd):
-                    u32.ShowWindow(hwnd, 9)  # SW_RESTORE
-                else:
-                    u32.ShowWindow(hwnd, 5)  # SW_SHOW
-                saved = self._headless_saved_rects.pop(hwnd, None) or self._last_tile_layout.get(hwnd)
-                if saved:
-                    sx, sy, cw, ch = saved
-                    u32.SetWindowPos(hwnd, 0, sx, sy, cw, ch, 0x0004 | 0x0010 | 0x0400)
+                    self._headless_last_wake_ts.setdefault(hwnd, now_m)
+                    self._headless_last_trim_ts[hwnd] = now_m
+                    existing_b = self._badge_windows.get(hwnd)
+                    if existing_b:
+                        self.root.after(0, lambda bw=existing_b[0]: bw.withdraw() if bw.winfo_exists() else None)
+
+        # Phase 3: Staggered RAM trim 1.6s later (zero hard page-fault CPU spike!)
+        self._schedule_staggered_ram_trim([p for _h, p in valid], initial_delay=1.6)
+        return len(valid)
+
+    def _set_hwnd_headless(self, hwnd: int, pid: int, hide: bool, manual: bool = False) -> bool:
+        """Hide/show a single Roblox window cleanly with zero CPU spike + Win11 Efficiency Mode & Job CPU cap."""
+        u32 = ctypes.windll.user32
+        if not u32.IsWindow(hwnd):
+            return False
+
+        if hide:
+            return self._batch_hide_headless([(hwnd, pid)]) > 0
+
+        with self._headless_pulse_lock:
+            self._headless_hwnds.discard(hwnd)
+            if manual:
+                self._headless_manual_shown.add(hwnd)
+            else:
+                self._headless_manual_shown.discard(hwnd)
+            if pid:
+                self._headless_limiter.set_cap(pid, None)
                 if self.custom_cpu_cap is None:
-                    _set_process_headless_perf(pid, enable=False)
-                return True
+                    _set_process_headless_perf(pid, enable=False, trim_ram=False)
+            saved = self._headless_saved_rects.pop(hwnd, None) or self._last_tile_layout.get(hwnd)
+            if saved:
+                sx, sy, cw, ch = saved
+                _set_window_normal_rect(hwnd, sx, sy, cw, ch)
+            if u32.IsIconic(hwnd):
+                u32.ShowWindow(hwnd, 9)  # SW_RESTORE
+            else:
+                u32.ShowWindow(hwnd, 5)  # SW_SHOW
+            if saved:
+                sx, sy, cw, ch = saved
+                u32.SetWindowPos(hwnd, 0, sx, sy, cw, ch, 0x0004 | 0x0010 | 0x0400)
+            return True
 
     def _sync_headless_toggles_ui(self) -> None:
         on = self.headless_enabled
@@ -3096,15 +3270,15 @@ class SongzaAltsApp:
         self.root.after(0, self._sync_headless_toggles_ui)
 
         wins = self._collect_roblox_windows_detailed()
-        count = 0
         if target:
+            self._micro_grid_active = False
             self._headless_manual_shown.clear()
-            for hwnd, pid, _title in wins:
-                if self._set_hwnd_headless(hwnd, pid, hide=True):
-                    count += 1
+            count = self._batch_hide_headless([(h, p) for h, p, _t in wins])
             self._headless_wake_evt.set()
-            return f"Headless ON ({count}/{len(wins)} hidden)"
+            cap_pct = self._headless_target_cpu_cap()
+            return f"Headless ON ({count}/{len(wins)} • {cap_pct}% cap)"
         else:
+            count = 0
             self._headless_manual_shown.clear()
             for hwnd, pid, _title in wins:
                 if hwnd in self._headless_hwnds or not ctypes.windll.user32.IsWindowVisible(hwnd):
@@ -3116,14 +3290,13 @@ class SongzaAltsApp:
             return f"Headless OFF (shown {count})"
 
     def _act_headless_hide_all(self) -> str:
+        self._micro_grid_active = False
         self._headless_manual_shown.clear()
         wins = self._collect_roblox_windows_detailed()
-        hidden = 0
-        for hwnd, pid, _title in wins:
-            if self._set_hwnd_headless(hwnd, pid, hide=True):
-                hidden += 1
+        hidden = self._batch_hide_headless([(h, p) for h, p, _t in wins])
         self._headless_wake_evt.set()
-        return f"Headless hid {hidden}/{len(wins)} clients"
+        cap_pct = self._headless_target_cpu_cap()
+        return f"Headless hid {hidden}/{len(wins)} ({cap_pct}% cap)"
 
     def _act_headless_show_all(self) -> str:
         wins = self._collect_roblox_windows_detailed()
@@ -3189,6 +3362,8 @@ class SongzaAltsApp:
                 try:
                     wins = self._collect_roblox_windows_detailed()
                     live_hwnds = {h for h, _p, _t in wins}
+                    live_pids = {p for _h, p, _t in wins if p}
+                    self._headless_limiter.prune(live_pids)
 
                     # Prune closed windows from tracking sets
                     for stale in list(self._headless_hwnds - live_hwnds):
@@ -3205,22 +3380,35 @@ class SongzaAltsApp:
                             self._headless_first_seen_ts.pop(stale, None)
 
                     now_m = time.monotonic()
-                    rows: list[tuple[int, int, str, bool]] = []
-                    for hwnd, pid, title in wins:
+                    to_hide_batch: list[tuple[int, int]] = []
+                    to_trim_pids: list[int] = []
+                    cap_pct = self._headless_target_cpu_cap()
+                    for hwnd, pid, _title in wins:
                         first_ts = self._headless_first_seen_ts.setdefault(hwnd, now_m)
                         is_vis = bool(u32.IsWindowVisible(hwnd))
                         if self.headless_enabled and hwnd != self._pulsing_hwnd and hwnd not in self._headless_manual_shown:
                             if is_vis:
                                 # Give brand-new Roblox windows an 8s initial load grace so D3D/game join never stalls
                                 if (now_m - first_ts) >= 8.0:
-                                    if self._set_hwnd_headless(hwnd, pid, hide=True):
-                                        is_vis = False
+                                    to_hide_batch.append((hwnd, pid))
                             else:
                                 self._headless_hwnds.add(hwnd)
-                                # Periodic RAM trim every 5 mins on already-hidden headless clients
+                                if pid:
+                                    self._headless_limiter.set_cap(pid, cap_pct)
+                                    _set_process_headless_perf(pid, enable=True, trim_ram=False)
+                                # Periodic staggered RAM trim every 5 mins on already-hidden headless clients
                                 if now_m - self._headless_last_trim_ts.get(hwnd, 0.0) >= 300.0:
-                                    _trim_process_ram(pid)
+                                    to_trim_pids.append(pid)
                                     self._headless_last_trim_ts[hwnd] = now_m
+
+                    if to_hide_batch:
+                        self._batch_hide_headless(to_hide_batch)
+                    if to_trim_pids:
+                        self._schedule_staggered_ram_trim(to_trim_pids, initial_delay=0.2)
+
+                    rows: list[tuple[int, int, str, bool]] = []
+                    for hwnd, pid, title in wins:
+                        is_vis = bool(u32.IsWindowVisible(hwnd))
                         is_hidden = (not is_vis) or (hwnd in self._headless_hwnds and hwnd != self._pulsing_hwnd)
                         label = self._resolve_window_label(hwnd, pid, title)
                         rows.append((hwnd, pid, label, is_hidden))
@@ -3561,6 +3749,7 @@ class SongzaAltsApp:
     def _act_tile(self, micro: bool) -> str:
         tiled = 0
         if not micro:
+            self._micro_grid_active = False
             res = self.mcp.call_tool("tile_windows", {"micro": False})
             tiled = res.get("tiled") if isinstance(res, dict) else 0
 
@@ -3574,7 +3763,8 @@ class SongzaAltsApp:
             except Exception:
                 pass
 
-        time.sleep(0.45)
+        if not micro:
+            time.sleep(0.45)
         wins = self._collect_roblox_windows()
         if not wins:
             return f"{'Micro tiled' if micro else 'Tiled'} {tiled} windows"
@@ -3600,7 +3790,7 @@ class SongzaAltsApp:
                     slots.append((rc.left, rc.top, w, h))
                     valid_wins.append((hwnd, title))
 
-        if len(valid_wins) < 2:
+        if len(valid_wins) < (1 if micro else 2):
             self.root.after(60, lambda: self.root.attributes("-topmost", True))
             return f"{'Micro tiled' if micro else 'Tiled'} {tiled} windows"
 
@@ -3660,11 +3850,12 @@ class SongzaAltsApp:
             except Exception:
                 pass
 
-            cols = 10
+            cols = 8
             gap_x, gap_y = 2, 2
             rows = max(1, math.ceil(n / cols))
             vis_w = max(140, (wa_w - (cols - 1) * gap_x) // cols)
-            vis_h = max(120, min(204, (wa_h - (rows - 1) * gap_y) // rows))
+            max_row_h = max(180, int(vis_w * 0.85))
+            vis_h = max(120, min(max_row_h, (wa_h - (rows - 1) * gap_y) // rows))
             win_w = vis_w + bl + br
             win_h = vis_h + bt + bb
 
@@ -3680,7 +3871,7 @@ class SongzaAltsApp:
                 target_slots.append((hwnd, sx, sy))
                 new_layout[hwnd] = (sx, sy, win_w, win_h)
 
-            # Verified multi-pass apply so low-CPU (1-3%) / low-FPS windows never stay stuck at old width!
+            # Fast verified multi-pass apply so low-CPU (1-3%) / low-FPS windows snap cleanly into 8/row immediately
             for attempt in range(3):
                 changed = 0
                 for hwnd, sx, sy in target_slots:
@@ -3695,8 +3886,9 @@ class SongzaAltsApp:
                         changed += 1
                 if attempt > 0 and changed == 0:
                     break
-                time.sleep(0.25)
+                time.sleep(0.12)
             self._last_tile_layout = new_layout
+            self._micro_grid_active = True
         elif tiled < len(valid_wins):
             # Fallback when RoALT says "monitor unreadable" (tiled=0):
             # Match RoALT's exact aspect-balanced grid (e.g. 7-8 -> 4x2 = 480x516 on 1920x1032!)
@@ -3744,13 +3936,23 @@ class SongzaAltsApp:
         return f"{'Micro-tiled' if micro else 'Team-tiled'} {len(valid_wins)} (by Team)"
 
     def _tile_layout_guard_loop(self) -> None:
-        """When RoALT's own tile_windows is stuck on 'monitor unreadable', prevent RoALT's stale
-        background 'tiny' watcher from shrinking tiled windows back to an old size."""
+        """Keep Micro Grid (8/row) responsive when clients join/leave and stop RoALT from reverting window widths."""
         try:
-            if self._last_tile_layout:
-                u32 = ctypes.windll.user32
-                # Never interfere while left mouse button is held (user dragging/resizing)
-                if not (u32.GetAsyncKeyState(0x01) & 0x8000):
+            u32 = ctypes.windll.user32
+            # Never interfere while left mouse button is held (user dragging/resizing)
+            if not (u32.GetAsyncKeyState(0x01) & 0x8000):
+                # Auto-reflow responsive 8/row Micro Grid whenever visible Roblox windows change!
+                if self._micro_grid_active and not self.headless_enabled and not self._busy:
+                    vis_hwnds = {
+                        h for h, _t in self._collect_roblox_windows()
+                        if u32.IsWindowVisible(h) and not u32.IsIconic(h) and not u32.IsZoomed(h)
+                        and h not in self._headless_hwnds and h != self._pulsing_hwnd
+                    }
+                    if vis_hwnds and vis_hwnds != set(self._last_tile_layout.keys()):
+                        threading.Thread(target=self._act_tile, args=(True,), daemon=True).start()
+                        return
+
+                if self._last_tile_layout:
                     class RECT(ctypes.Structure):
                         _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long), ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
                     flags = 0x0004 | 0x0010 | 0x0400  # NOZORDER | NOACTIVATE | NOSENDCHANGING
@@ -3774,6 +3976,7 @@ class SongzaAltsApp:
                         # If user manually dragged window away from its tiled slot, unpin it
                         if abs(cur_x - sx) > 12 or abs(cur_y - sy) > 12:
                             self._last_tile_layout.pop(hwnd, None)
+                            self._micro_grid_active = False
                             continue
                         # Same slot (sx, sy) but RoALT/Roblox reverted its width/height -> snap back cleanly!
                         if abs(cur_w - cw) > 4 or abs(cur_h - ch) > 4:
@@ -4412,31 +4615,34 @@ class SongzaAltsApp:
         vw = u32.GetSystemMetrics(78) or u32.GetSystemMetrics(0)  # SM_CXVIRTUALSCREEN
         off_x = vx + vw + 80
 
-        # Track each awakened window: (hwnd, pid, was_hidden, moved_offscreen, orig_x, orig_y, cx, cy)
-        active: list[tuple[int, int, bool, bool, int, int, int, int]] = []
+        # Track each awakened window: (hwnd, pid, was_hidden, orig_rect, cx, cy)
+        cap_pct = self._headless_target_cpu_cap()
+        active: list[tuple[int, int, bool, Optional[tuple[int, int, int, int]], int, int]] = []
         with self._headless_pulse_lock:
             try:
                 for hwnd, pid in batch:
                     if self._keepalive_stop_evt.is_set() or not u32.IsWindow(hwnd):
                         continue
                     was_hidden = not u32.IsWindowVisible(hwnd)
-                    moved = False
-                    ox, oy = 0, 0
+                    orig_rect = self._headless_saved_rects.get(hwnd)
                     if was_hidden:
                         if pid:
-                            _set_process_headless_perf(pid, enable=False)
-                        rc = RECT()
-                        if u32.GetWindowRect(hwnd, ctypes.byref(rc)):
-                            ox, oy = rc.left, rc.top
-                            u32.SetWindowPos(hwnd, 0, off_x, max(0, oy), 0, 0, 0x0001 | 0x0004 | 0x0010 | 0x0400)
-                            moved = True
-                        u32.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE (zero focus steal!)
+                            self._headless_limiter.set_cap(pid, None)
+                            _set_process_headless_perf(pid, enable=False, trim_ram=False)
+                        if orig_rect is None and not u32.IsIconic(hwnd):
+                            rc = RECT()
+                            if u32.GetWindowRect(hwnd, ctypes.byref(rc)):
+                                orig_rect = (rc.left, rc.top, max(160, rc.right - rc.left), max(120, rc.bottom - rc.top))
+                        ow, oh = (orig_rect[2], orig_rect[3]) if orig_rect else (320, 240)
+                        oy = max(0, orig_rect[1]) if orig_rect else 40
+                        _set_window_normal_rect(hwnd, off_x, oy, ow, oh)
+                        u32.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE (restores off-screen with zero focus steal!)
                     crect = wt.RECT()
                     cx, cy = 80, 60
                     if u32.GetClientRect(hwnd, ctypes.byref(crect)):
                         cx = max(20, (crect.right - crect.left) // 2)
                         cy = max(20, (crect.bottom - crect.top) // 2)
-                    active.append((hwnd, pid, was_hidden, moved, ox, oy, cx, cy))
+                    active.append((hwnd, pid, was_hidden, orig_rect, cx, cy))
 
                 if not active:
                     return 0
@@ -4449,7 +4655,7 @@ class SongzaAltsApp:
                     if self._keepalive_stop_evt.is_set():
                         break
                     hold = sil_hold if wave == 0 else min(0.20, sil_hold)
-                    for hwnd, _p, _wh, _mv, _ox, _oy, cx, cy in active:
+                    for hwnd, _p, _wh, _or, cx, cy in active:
                         ok_map[hwnd] = bool(post(hwnd, WM_MOUSEMOVE, 0, (cy << 16) | ((cx + wave) & 0xFFFF))) and ok_map[hwnd]
                         ok_map[hwnd] = bool(post(hwnd, WM_MOUSEMOVE, 0, (cy << 16) | ((cx + 2 + wave) & 0xFFFF))) and ok_map[hwnd]
                         ok_map[hwnd] = bool(post(hwnd, WM_KEYDOWN, VK_F13, lp_f13_dn)) and ok_map[hwnd]
@@ -4477,33 +4683,43 @@ class SongzaAltsApp:
             except Exception:
                 return 0
             finally:
-                for hwnd, pid, was_hidden, moved, ox, oy, _cx, _cy in active:
-                    try:
-                        still_headless = was_hidden and (
-                            hwnd in self._headless_hwnds
-                            or (self.headless_enabled and hwnd not in self._headless_manual_shown)
-                        )
-                        if still_headless:
+                rehide_list: list[tuple[int, int, Optional[tuple[int, int, int, int]]]] = []
+                for hwnd, pid, was_hidden, orig_rect, _cx, _cy in active:
+                    still_headless = was_hidden and (
+                        hwnd in self._headless_hwnds
+                        or (self.headless_enabled and hwnd not in self._headless_manual_shown)
+                    )
+                    if still_headless:
+                        try:
+                            if pid:
+                                self._headless_limiter.set_cap(pid, cap_pct)
+                                _set_process_headless_perf(pid, enable=True, trim_ram=False)
+                            u32.ShowWindow(hwnd, 6)  # SW_MINIMIZE first -> native Roblox render throttle!
+                            rehide_list.append((hwnd, pid, orig_rect))
+                        except Exception:
+                            pass
+                if rehide_list:
+                    time.sleep(0.05)
+                    for hwnd, _pid, orig_rect in rehide_list:
+                        try:
                             u32.ShowWindow(hwnd, 0)  # SW_HIDE
-                        if moved:
-                            saved = self._headless_saved_rects.get(hwnd)
-                            rx, ry = (saved[0], saved[1]) if saved else (ox, oy)
-                            u32.SetWindowPos(hwnd, 0, rx, ry, 0, 0, 0x0001 | 0x0004 | 0x0010 | 0x0400)
-                        if still_headless and pid:
-                            _set_process_headless_perf(pid, enable=True)
-                    except Exception:
-                        pass
+                            saved = self._headless_saved_rects.get(hwnd) or orig_rect
+                            if saved:
+                                _set_window_normal_rect(hwnd, saved[0], saved[1], saved[2], saved[3])
+                        except Exception:
+                            pass
 
     def _headless_offscreen_wake_pulse(self, hwnd: int, pid: int = 0) -> bool:
         return self._headless_batch_offscreen_pulse([(hwnd, pid)]) == 1
 
     def _real_f13_pulse_hwnd(self, hwnd: int, pid: int = 0) -> bool:
         """Bring window into focus briefly and send FPS-adaptive 2x real OS VK_F13 pulses.
-        Supports Headless (SW_HIDE) & 1-2% CPU windows via brief priority lift + micro-peek wake + guaranteed re-hide."""
+        Supports Headless (SW_MINIMIZE+SW_HIDE) & capped windows via brief cap lift + wake + minimized re-hide."""
         u32 = ctypes.windll.user32
         if not u32.IsWindow(hwnd):
             return False
         f13_hold, confirm_hold, _sil_hold, focus_to = self._calc_afk_timings()
+        cap_pct = self._headless_target_cpu_cap()
         with self._headless_pulse_lock:
             self._pulsing_hwnd = hwnd
             was_hidden = not u32.IsWindowVisible(hwnd)
@@ -4511,7 +4727,8 @@ class SongzaAltsApp:
             try:
                 if was_hidden:
                     if pid:
-                        _set_process_headless_perf(pid, enable=False)
+                        self._headless_limiter.set_cap(pid, None)
+                        _set_process_headless_perf(pid, enable=False, trim_ram=False)
                         lifted_perf = True
                     u32.ShowWindow(hwnd, 9 if u32.IsIconic(hwnd) else 5)
                     u32.PostMessageW(hwnd, 0x0000, 0, 0)  # WM_NULL pump nudge
@@ -4532,11 +4749,14 @@ class SongzaAltsApp:
                         or (self.headless_enabled and hwnd not in self._headless_manual_shown)
                     )
                     if still_headless:
-                        u32.ShowWindow(hwnd, 0)  # SW_HIDE right back into headless mode
                         if pid:
-                            _set_process_headless_perf(pid, enable=True)
+                            self._headless_limiter.set_cap(pid, cap_pct)
+                            _set_process_headless_perf(pid, enable=True, trim_ram=False)
+                        u32.ShowWindow(hwnd, 6)  # SW_MINIMIZE -> native Roblox throttle
+                        time.sleep(0.04)
+                        u32.ShowWindow(hwnd, 0)  # SW_HIDE
                     elif lifted_perf and pid and self.custom_cpu_cap is None:
-                        _set_process_headless_perf(pid, enable=False)
+                        _set_process_headless_perf(pid, enable=False, trim_ram=False)
                 except Exception:
                     pass
                 self._pulsing_hwnd = None
@@ -5190,6 +5410,7 @@ class SongzaAltsApp:
         self._queue_cancel_evt.set()
         if not self._restarting_for_update:
             self._restore_all_headless_on_exit()
+        self._headless_limiter.clear_all()
         self._save_settings()
         self.hotkey_mgr.stop()
         self.tip.hide()
