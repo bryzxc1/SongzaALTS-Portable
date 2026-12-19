@@ -3329,9 +3329,14 @@ class SongzaAltsApp:
                     if self._set_hwnd_headless(hwnd, pid, hide=False, manual=False):
                         count += 1
             self._headless_wake_evt.set()
+            if count > 0:
+                try:
+                    self._act_tile(True)
+                except Exception:
+                    pass
             if self.badges_enabled:
                 self.root.after(80, self._refresh_badges_now)
-            return f"Headless OFF (shown {count})"
+            return f"Headless OFF (shown & aligned {count})"
 
     def _act_headless_hide_all(self) -> str:
         self._micro_grid_active = False
@@ -3349,9 +3354,14 @@ class SongzaAltsApp:
             if self._set_hwnd_headless(hwnd, pid, hide=False, manual=self.headless_enabled):
                 shown += 1
         self._headless_wake_evt.set()
+        if shown > 0:
+            try:
+                self._act_tile(True)
+            except Exception:
+                pass
         if self.badges_enabled:
             self.root.after(80, self._refresh_badges_now)
-        return f"Shown {shown}/{len(wins)} clients"
+        return f"Shown & aligned {shown}/{len(wins)}"
 
     def _act_toggle_single_headless(self, hwnd: int, pid: int, label: str) -> str:
         u32 = ctypes.windll.user32
