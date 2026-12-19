@@ -1,6 +1,7 @@
 import ctypes
 import ctypes.wintypes as wt
 import glob
+import hashlib
 import json
 import math
 import os
@@ -10,8 +11,10 @@ import sys
 import threading
 import time
 import tkinter as tk
+import urllib.request
 from typing import Any, Callable, Optional
 
+GITHUB_RAW_BASE = "https://raw.githubusercontent.com/bryzxc1/SongzaALTS-Portable/main"
 ROALT_EXE = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs", "RoALT", "RoALT.exe")
 ROBLOX_SETTINGS_XML = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Roblox", "GlobalBasicSettings_13.xml")
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -37,6 +40,61 @@ def clamp_roalt_fps(fps: int) -> int:
 
 def clamp_headless_interval(seconds: int) -> int:
     return max(2, min(120, int(seconds)))
+
+
+def check_and_apply_update(timeout: float = 5.0) -> tuple[bool, str]:
+    """Download latest roalt_overlay.py & Launch_SongzaALTS.bat from GitHub main with SHA-256 & syntax verification.
+    Never modifies local songza_settings.json or songza_teams.json. Returns (updated: bool, message: str)."""
+    def _fetch(rel_name: str) -> bytes:
+        url = f"{GITHUB_RAW_BASE}/{rel_name}?t={int(time.time())}"
+        req = urllib.request.Request(url, headers={"User-Agent": "SongzaALTS-Updater/1.0", "Cache-Control": "no-cache"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if getattr(resp, "status", 200) != 200:
+                raise RuntimeError(f"HTTP {resp.status}")
+            return resp.read()
+
+    def _norm_sha(data: bytes) -> str:
+        return hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest()
+
+    updated_files: list[str] = []
+    try:
+        # 1. Fetch and validate roalt_overlay.py first (atomic replace only if valid Python!)
+        remote_py = _fetch("roalt_overlay.py")
+        src_text = remote_py.decode("utf-8")
+        if "class SongzaAltsApp" not in src_text or len(src_text) < 20000:
+            return (False, "Invalid remote payload")
+        compile(src_text, "roalt_overlay.py", "exec")
+
+        py_path = os.path.abspath(__file__)
+        local_py = open(py_path, "rb").read() if os.path.exists(py_path) else b""
+        if _norm_sha(remote_py) != _norm_sha(local_py):
+            tmp_py = py_path + ".update.tmp"
+            with open(tmp_py, "wb") as f:
+                f.write(remote_py)
+            os.replace(tmp_py, py_path)
+            updated_files.append("roalt_overlay.py")
+
+        # 2. Also sync Launch_SongzaALTS.bat if changed
+        try:
+            remote_bat = _fetch("Launch_SongzaALTS.bat")
+            bat_text = remote_bat.decode("utf-8", errors="ignore")
+            if "roalt_overlay.py" in bat_text:
+                bat_path = os.path.join(BASE_DIR, "Launch_SongzaALTS.bat")
+                local_bat = open(bat_path, "rb").read() if os.path.exists(bat_path) else b""
+                if _norm_sha(remote_bat) != _norm_sha(local_bat):
+                    tmp_bat = bat_path + ".update.tmp"
+                    with open(tmp_bat, "wb") as f:
+                        f.write(remote_bat)
+                    os.replace(tmp_bat, bat_path)
+                    updated_files.append("Launch_SongzaALTS.bat")
+        except Exception:
+            pass
+
+        if updated_files:
+            return (True, f"Updated ({', '.join(updated_files)})")
+        return (False, "Already up to date")
+    except Exception as exc:
+        return (False, f"Update skipped: {str(exc)[:34]}")
 
 
 def _trim_process_ram(pid: int) -> bool:
@@ -1167,6 +1225,7 @@ class SongzaAltsApp:
         self._queue_cancel_evt = threading.Event()
         self._pending_learn_fav_id: Optional[int] = None
         self._is_holding_btn = False
+        self._restarting_for_update = False
         self._busy = False
         self._connected = False
         self._pulse_phase = 0.0
@@ -1879,6 +1938,24 @@ class SongzaAltsApp:
         self.autostart_toggle.pack(side="right", padx=(8, 0))
         self.tip.attach(self.autostart_toggle, "Automatically launches SongzaALTS every time Windows starts.")
 
+        # 7. Auto-Update from GitHub Card
+        up_wrap = tk.Frame(inner, bg=self.GLASS_BORDER, padx=1, pady=1)
+        up_wrap.pack(fill="x", pady=(4, 2))
+        up_card = tk.Frame(up_wrap, bg=self.GLASS, padx=10, pady=7)
+        up_card.pack(fill="x")
+        up_left = tk.Frame(up_card, bg=self.GLASS)
+        up_left.pack(side="left", fill="x", expand=True)
+        tk.Label(up_left, text="Auto-Update", fg=self.TEXT, bg=self.GLASS, font=("Segoe UI Semibold", 9), anchor="w").pack(fill="x")
+        tk.Label(up_left, text="Pull latest from GitHub & relaunch", fg=self.MUTED, bg=self.GLASS, font=("Segoe UI", 8), anchor="w").pack(fill="x")
+        b_upd = GlassMiniButton(
+            up_card, "↻ Update",
+            lambda: self._run_action("Checking GitHub updates…", self._act_check_update),
+            parent_bg=self.GLASS, fill_idle=self.IOS_BLUE, fill_hover="#3399FF",
+            border_idle="#4DA6FF", text_color="#FFFFFF", width=62, height=24, radius=8, font_size=8,
+        )
+        b_upd.pack(side="right", padx=(8, 0))
+        self.tip.attach(b_upd, "Checks GitHub for the latest SongzaALTS release, updates safely, and relaunches without losing settings or headless windows.")
+
         def bind_wheel_all(w: tk.Widget) -> None:
             if w is hl_list_canvas:
                 return
@@ -2060,6 +2137,28 @@ class SongzaAltsApp:
             self._set_toast("Start with Windows ON" if target else "Start with Windows OFF", self.IOS_GREEN if target else self.MUTED)
         except Exception as exc:
             self._set_toast(f"Err: {str(exc)[:26]}", self.IOS_ROSE)
+
+    def _act_check_update(self) -> str:
+        updated, msg = check_and_apply_update(timeout=8.0)
+        if not updated:
+            return msg
+        self._log(f"↻ {msg} — relaunching SongzaALTS…", "ok")
+        self._restarting_for_update = True
+
+        def _relaunch():
+            try:
+                pyw = sys.executable
+                if pyw.lower().endswith("python.exe"):
+                    cand = pyw[:-10] + "pythonw.exe"
+                    if os.path.exists(cand):
+                        pyw = cand
+                subprocess.Popen([pyw, os.path.abspath(__file__)], cwd=BASE_DIR)
+            except Exception as exc:
+                self._restarting_for_update = False
+                self._set_toast(f"Relaunch err: {str(exc)[:22]}", self.IOS_ROSE)
+
+        self.root.after(250, _relaunch)
+        return "Updated! Relaunching…"
 
     # ==================== DRAWING & WINDOW HELPERS ====================
 
@@ -5089,7 +5188,8 @@ class SongzaAltsApp:
         self._headless_scan_stop_evt.set()
         self._headless_wake_evt.set()
         self._queue_cancel_evt.set()
-        self._restore_all_headless_on_exit()
+        if not self._restarting_for_update:
+            self._restore_all_headless_on_exit()
         self._save_settings()
         self.hotkey_mgr.stop()
         self.tip.hide()
@@ -5192,5 +5292,9 @@ def _replace_existing_instance() -> None:
 
 
 if __name__ == "__main__":
+    if "--update" in sys.argv:
+        updated, msg = check_and_apply_update(timeout=5.0)
+        print(msg)
+        sys.exit(0)
     _replace_existing_instance()
     SongzaAltsApp().run()

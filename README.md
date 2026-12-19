@@ -32,8 +32,17 @@ A lightweight, zero-dependency Windows 10/11 glass overlay for managing **30–7
    git clone https://github.com/bryzxc1/SongzaALTS-Portable.git
    cd SongzaALTS-Portable
    ```
-2. Double-click **`Launch_SongzaALTS.bat`**.
+2. Double-click **`Launch_SongzaALTS.bat`** (auto-checks GitHub for updates on launch, skips cleanly if offline).
 3. Open **Tuning → Headless Manager** (or click **Headless Manager** on the **Controls** tab) to enable headless mode and adjust your scan interval.
+
+## Auto-Update
+
+- **Automatic on Relaunch:** Double-clicking `Launch_SongzaALTS.bat` automatically pulls the latest `roalt_overlay.py` from GitHub before starting.
+- **In-App Button:** Open **Tuning → Auto-Update → `↻ Update`** to pull the latest release and relaunch without losing settings or showing hidden headless windows.
+- **PowerShell One-Liner** (run inside your `SongzaALTS_Portable` folder to update & relaunch anytime):
+  ```powershell
+  iwr "https://raw.githubusercontent.com/bryzxc1/SongzaALTS-Portable/main/roalt_overlay.py" -OutFile roalt_overlay.py; iwr "https://raw.githubusercontent.com/bryzxc1/SongzaALTS-Portable/main/Launch_SongzaALTS.bat" -OutFile Launch_SongzaALTS.bat; .\Launch_SongzaALTS.bat
+  ```
 
 ## Files
 
