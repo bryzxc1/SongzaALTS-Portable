@@ -3772,28 +3772,29 @@ class SongzaAltsApp:
         if not valid:
             return 0
 
-        # Phase 1: Lift Ultra Job Object hard cap & EcoQoS so every visible client wakes cleanly (never stuck in Ultra!)
-        for _hwnd, pid in valid:
-            if pid:
-                self._headless_limiter.set_cap(pid, None)
-                _set_process_headless_perf(pid, enable=False, trim_ram=False)
-
-        # Phase 2: Restore taskbar exstyle (if off-screen cloaked) and stagger ShowWindowAsync slightly (12ms)
-        stagger_s = 0.012 if len(valid) > 4 else 0.0
-        for hwnd, _pid in valid:
-            if not u32.IsWindow(hwnd):
-                continue
-            was_cloaked = hwnd in self._headless_cloaked
-            self._restore_exstyle_if_cloaked(hwnd)
-            saved = self._headless_saved_rects.pop(hwnd, None)
-            if saved and (not will_tile or was_cloaked):
-                _set_window_normal_rect(hwnd, saved[0], saved[1], saved[2], saved[3], preserve_show=False)
-            u32.ShowWindowAsync(hwnd, 9 if u32.IsIconic(hwnd) else 5)
-            if saved and (not will_tile or was_cloaked):
-                sx, sy, cw, ch = saved
-                u32.SetWindowPos(hwnd, 0, sx, sy, cw, ch, 0x0004 | 0x0010 | 0x0400 | 0x4000)
-            if stagger_s:
-                time.sleep(stagger_s)
+        # Phase 1 & 2: Smooth wave wake (4 clients/wave, 55ms gap) so GPU swapchains & trimmed RAM
+        # page back in smoothly without freezing the mouse/desktop when unhiding 24-70 Ultra clients!
+        wave_size = 4 if len(valid) > 6 else len(valid)
+        for i in range(0, len(valid), wave_size):
+            chunk = valid[i : i + wave_size]
+            for hwnd, pid in chunk:
+                if not u32.IsWindow(hwnd):
+                    continue
+                if pid:
+                    self._headless_limiter.set_cap(pid, None)
+                    _set_process_headless_perf(pid, enable=False, trim_ram=False)
+                was_cloaked = hwnd in self._headless_cloaked
+                self._restore_exstyle_if_cloaked(hwnd)
+                saved = self._headless_saved_rects.pop(hwnd, None)
+                if saved and (not will_tile or was_cloaked):
+                    _set_window_normal_rect(hwnd, saved[0], saved[1], saved[2], saved[3], preserve_show=False)
+                # SW_SHOWNOACTIVATE avoids stealing focus mid-wave; SW_RESTORE if minimized
+                u32.ShowWindowAsync(hwnd, 9 if u32.IsIconic(hwnd) else 4)
+                if saved and (not will_tile or was_cloaked):
+                    sx, sy, cw, ch = saved
+                    u32.SetWindowPos(hwnd, 0, sx, sy, cw, ch, 0x0004 | 0x0010 | 0x0400 | 0x4000)
+            if i + wave_size < len(valid):
+                time.sleep(0.055)
         return len(valid)
 
     def _set_hwnd_headless(self, hwnd: int, pid: int, hide: bool, manual: bool = False) -> bool:
@@ -3876,7 +3877,7 @@ class SongzaAltsApp:
         shown = self._batch_show_headless([(h, p) for h, p, _t in wins], manual=False, will_tile=True)
         self._headless_wake_evt.set()
         if shown > 0:
-            time.sleep(0.18)
+            time.sleep(0.22)
             try:
                 self._act_tile(True)
             except Exception:
