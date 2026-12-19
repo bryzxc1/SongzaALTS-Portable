@@ -4327,33 +4327,22 @@ class SongzaAltsApp:
             pass
 
     def _act_tile(self, micro: bool) -> str:
-        # If user explicitly tiles windows while Headless is ON (or windows are hidden/minimized), unhide cleanly first so they never fight!
+        # Only align currently visible windows — NEVER forcibly unhide hidden/headless instances!
+        # (Use Show All to unhide everything.)
         u32_pre = ctypes.windll.user32
         wins_pre = self._collect_roblox_windows_detailed()
-        if self.headless_enabled or self._headless_hwnds:
-            self.headless_enabled = False
-            self._save_settings()
-            self.root.after(0, self._sync_headless_toggles_ui)
-            self._headless_manual_shown.clear()
-            to_show = [(h, p) for h, p, _t in wins_pre if h in self._headless_hwnds or not u32_pre.IsWindowVisible(h) or u32_pre.IsIconic(h)]
-            if to_show:
-                self._batch_show_headless(to_show, manual=False, will_tile=True)
-                time.sleep(0.15)
-            self._sync_roalt_limits_for_headless_mode()
-            self._headless_wake_evt.set()
-        else:
-            for h, _p, _t in wins_pre:
-                if u32_pre.IsIconic(h):
-                    u32_pre.ShowWindowAsync(h, 9)
+        has_hidden = bool(self._headless_hwnds) or any(not u32_pre.IsWindowVisible(h) for h, _p, _t in wins_pre)
 
         tiled = 0
         if not micro:
             self._micro_grid_active = False
-            try:
-                res = self.mcp.call_tool("tile_windows", {"micro": False})
-                tiled = res.get("tiled") if isinstance(res, dict) else 0
-            except Exception:
-                tiled = 0
+            # Skip RoALT tile_windows when any window is hidden because RoALT would unhide it
+            if not has_hidden:
+                try:
+                    res = self.mcp.call_tool("tile_windows", {"micro": False})
+                    tiled = res.get("tiled") if isinstance(res, dict) else 0
+                except Exception:
+                    tiled = 0
 
         if not self.accounts or not self.favourites:
             try:
