@@ -5003,22 +5003,23 @@ class SongzaAltsApp:
         return f"Freeing RAM ({len(pids)} clients, staggered)"
 
     def _act_afk_mode(self) -> str:
-        # Smooth optimization (NO Ultra hard OS Job freeze!) — saves CPU & RAM while keeping visible alts responsive
-        if self.custom_cpu_cap is not None:
-            cap = max(5, min(100, int(self.custom_cpu_cap)))
-        else:
-            cap = 6
-            self.custom_cpu_cap = cap
-            self.root.after(0, lambda c=cap: self.cpu_var.set(str(c)))
-
+        # Smooth AFK optimization (ZERO hard CPU freeze!) — lifts Ultra cap/EcoQoS, trims RAM, enables Anti-AFK
         wins = self._collect_roblox_windows_detailed()
-        # Only lift hard Job cap on visible windows; keep Efficiency Mode ON to lower CPU smoothly without freezing
+        k32 = ctypes.windll.kernel32
         for h, p, _t in wins:
             if not p:
                 continue
             if h not in self._headless_hwnds:
+                # Release any Ultra Job hard cap & IDLE+EcoQoS freeze, then set gentle BELOW_NORMAL priority
                 self._headless_limiter.set_cap(p, None)
-            _set_process_headless_perf(p, enable=True, trim_ram=False)
+                _set_process_headless_perf(p, enable=False, trim_ram=False)
+                try:
+                    hp = k32.OpenProcess(0x0200, False, int(p))
+                    if hp:
+                        k32.SetPriorityClass(hp, 0x00004000)  # BELOW_NORMAL_PRIORITY_CLASS (smooth, saves CPU, never freezes!)
+                        k32.CloseHandle(hp)
+                except Exception:
+                    pass
 
         insts = self._get_ingame_instances()
         ok = 0
@@ -5027,7 +5028,8 @@ class SongzaAltsApp:
             if not iid:
                 continue
             try:
-                self.mcp.call_tool("set_limits", {"id": iid, "limits": {"cpuCap": cap, "eco": True, "trimEveryMin": 10}})
+                # Lift RoALT's hard cpuCap & EcoQoS so visible alts stay responsive; keep periodic RAM trim
+                self.mcp.call_tool("set_limits", {"id": iid, "limits": {"cpuCap": None, "eco": False, "trimEveryMin": 10}})
                 if not inst.get("antiAfk"):
                     self.mcp.call_tool("set_anti_afk", {"id": iid, "enabled": True})
                 ok += 1
@@ -5051,7 +5053,7 @@ class SongzaAltsApp:
             self.afk_toggle.set_state(True),
             self.afk_sub.configure(text=f"Active • {total_w} clients • Next pulse 45s", fg=self.IOS_GREEN),
         ))
-        return f"AFK Optimized ({cap}% + Eco • {total_w} clients)"
+        return f"AFK Optimized (Smooth • {total_w} clients)"
 
     def _act_toggle_afk(self) -> str:
         target = not self.anti_afk_enabled
