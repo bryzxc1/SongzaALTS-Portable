@@ -3542,11 +3542,12 @@ class SongzaAltsApp:
         return 2
 
     def _apply_headless_perf_for_mode(self, pid: int) -> None:
-        """Apply non-stalling Win11 Efficiency Mode (Ultra/Fast) or Normal priority (Turbo).
-        Never applies nested Job Object Hard Caps that can freeze Roblox to 0.00% CPU during banner pulls."""
+        """Ultra applies 1-2% OS Job hard cap + Eco for ~10% total CPU on 26+ alts.
+        Fast/Turbo lift the Job hard cap so UI/animations never stall."""
         if not pid:
             return
-        self._headless_limiter.set_cap(pid, None)
+        cap = self._headless_target_cpu_cap() if self.headless_mode == "ultra" else None
+        self._headless_limiter.set_cap(pid, cap)
         _set_process_headless_perf(pid, enable=(self.headless_mode in ("ultra", "fast")), trim_ram=False)
 
     def _headless_mode_tag(self) -> str:
@@ -3566,7 +3567,7 @@ class SongzaAltsApp:
             "turbo": ("Turbo", "#B45309", "#D97706", "#F59E0B"),
         }
         hints = {
-            "ultra": "Ultra: Max CPU & RAM save (best for AFK 30–70+ alts)",
+            "ultra": "Ultra: 1–2% hard CPU cap + Eco (lowest CPU for 30–70+ AFK)",
             "fast": "Fast: Stays awake off-screen (smooth UI + low CPU)",
             "turbo": "Turbo: Full game speed while hidden (no CPU limit)",
         }
