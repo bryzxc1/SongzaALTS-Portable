@@ -61,7 +61,7 @@ def _trim_process_ram(pid: int) -> bool:
 
 
 def _set_process_headless_perf(pid: int, enable: bool) -> bool:
-    """Apply/revert OS-level BelowNormal priority, Win10/11 EcoQoS Efficiency Mode, and RAM trim (zero binary patching)."""
+    """Apply/revert OS-level Win11 Efficiency Mode (EcoQoS + IDLE_PRIORITY_CLASS) and RAM trim (zero binary patching)."""
     if not pid or pid <= 0:
         return False
     k32 = ctypes.windll.kernel32
@@ -78,7 +78,8 @@ def _set_process_headless_perf(pid: int, enable: bool) -> bool:
         return False
     ok = False
     try:
-        prio = 0x00004000 if enable else 0x00000020  # BELOW_NORMAL_PRIORITY_CLASS vs NORMAL_PRIORITY_CLASS
+        # IDLE_PRIORITY_CLASS (0x40) + EcoQoS activates true Win11 Efficiency Mode (green leaf, E-cores, low clock)
+        prio = 0x00000040 if enable else 0x00000020  # IDLE_PRIORITY_CLASS vs NORMAL_PRIORITY_CLASS
         ok = bool(k32.SetPriorityClass(h, prio))
         # Win10 1709+ / Win11 EcoQoS (ProcessPowerThrottling = 4)
         try:
@@ -2951,6 +2952,8 @@ class SongzaAltsApp:
                         w, h = rc.right - rc.left, rc.bottom - rc.top
                         if w >= 100 and h >= 80:
                             self._headless_saved_rects[hwnd] = (rc.left, rc.top, w, h)
+                # Shrink render surface to 160x120 before SW_HIDE so D3D/Vulkan renders 25x fewer pixels!
+                u32.SetWindowPos(hwnd, 0, 0, 0, 160, 120, 0x0002 | 0x0004 | 0x0010 | 0x0400)
                 u32.ShowWindow(hwnd, 0)  # SW_HIDE
                 self._headless_hwnds.add(hwnd)
                 self._headless_manual_shown.discard(hwnd)
