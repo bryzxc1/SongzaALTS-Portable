@@ -689,7 +689,7 @@ class SlimScrollbar(tk.Canvas):
     """Sleek 7px dark rounded pill scrollbar for Tkinter Canvas / Text widgets."""
 
     def __init__(self, parent: tk.Widget, command: Callable, bg_color: str = "#0F1219", width: int = 7) -> None:
-        super().__init__(parent, width=width, bg=bg_color, highlightthickness=0, bd=0, cursor="hand2")
+        super().__init__(parent, width=width, height=1, bg=bg_color, highlightthickness=0, bd=0, cursor="hand2")
         self._command = command
         self._first = 0.0
         self._last = 1.0
@@ -1247,24 +1247,23 @@ class GlassTooltip:
         try:
             tw = tk.Toplevel(self.root)
             tw.overrideredirect(True)
+            tw.transient(self.root)
             tw.attributes("-topmost", True)
-            tw.attributes("-alpha", 0.97)
-            tw.configure(bg="#3B4966")
-            box = tk.Frame(tw, bg="#141923", padx=10, pady=7)
+            tw.attributes("-alpha", 0.98)
+            tw.configure(bg="#475569")
+            box = tk.Frame(tw, bg="#111622", padx=10, pady=6)
             box.pack(fill="both", expand=True, padx=1, pady=1)
-            tk.Label(box, text=text, fg="#F1F5F9", bg="#141923", font=("Segoe UI", 8), justify="left", wraplength=245).pack()
+            tk.Label(box, text=text, fg="#F8FAFC", bg="#111622", font=("Segoe UI", 8), justify="left", wraplength=240).pack()
             tw.update_idletasks()
             w, h = tw.winfo_reqwidth(), tw.winfo_reqheight()
             sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
             px = max(8, min(x, sw - w - 10))
-            py = y if (y + h + 10 <= sh) else max(8, y - h - 24)
+            py = y if (y + h + 10 <= sh) else max(8, y - h - 22)
             tw.geometry(f"{w}x{h}+{px}+{py}")
-            apply_win11_glass(tw)
-            tw.attributes("-topmost", True)
             tw.lift()
             try:
                 tw_hwnd = ctypes.windll.user32.GetParent(tw.winfo_id()) or tw.winfo_id()
-                ctypes.windll.user32.SetWindowPos(tw_hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0040)
+                ctypes.windll.user32.SetWindowPos(tw_hwnd, -1, px, py, w, h, 0x0010 | 0x0040)
             except Exception:
                 pass
             self._win = tw
@@ -1693,23 +1692,23 @@ class SongzaAltsApp:
         grid.columnconfigure(1, weight=1, uniform="btn")
 
         tiles = [
-            (0, 0, "⊞", "Tile Grid", "Auto grid by team", "#F8FAFC", self.IOS_BLUE,
+            (0, 0, "⊞", "Tile Grid", "Auto grid", "#F8FAFC", self.IOS_BLUE,
              "Shows and arranges all Roblox windows into a balanced grid grouped by Team.",
              lambda: self._run_action("Arranging grid…", self._act_tile, False)),
-            (0, 1, "▦", "Micro Grid", "8 per row • Compact", "#F8FAFC", self.IOS_BLUE,
+            (0, 1, "▦", "Micro Grid", "8 per row", "#F8FAFC", self.IOS_BLUE,
              "Shows and packs 8 Roblox windows per row grouped by Team (auto-adjusts as clients join/leave).",
              lambda: self._run_action("Arranging 8/row grid…", self._act_tile, True)),
-            (1, 0, "▁", "Hide All", "Headless ON • Save PC", "#38BDF8", self.IOS_BLUE,
+            (1, 0, "▁", "Hide All", "Save CPU/RAM", "#38BDF8", self.IOS_BLUE,
              "Hides all Roblox windows off screen & taskbar (Headless ON) to save CPU/RAM while Anti-AFK keeps running.",
              lambda: self._run_action("Hiding all clients…", self._act_window, "minimize")),
-            (1, 1, "▢", "Show All", "Show & align 8/row", "#F8FAFC", self.IOS_BLUE,
+            (1, 1, "▢", "Show All", "Align 8/row", "#F8FAFC", self.IOS_BLUE,
              "Turns Headless OFF, brings back all Roblox windows, and aligns them neatly into 8 per row.",
              lambda: self._run_action("Showing all clients…", self._act_window, "restore")),
-            (2, 0, "❄", "Limit CPU", "Apply CPU cap now", "#38BDF8", self.IOS_BLUE,
-             "Applies your Tuning CPU Cap % + Efficiency Mode to all running clients right now.",
+            (2, 0, "❄", "Limit CPU", "Apply cap", "#38BDF8", self.IOS_BLUE,
+             "Applies your Tuning CPU Cap % + Efficiency Mode to all running clients.",
              lambda: self._run_action("Applying CPU limit…", self._act_trim_cpu)),
-            (2, 1, "⚡", "Free RAM", "Clean memory now", "#22C55E", self.IOS_GREEN,
-             "Frees unused RAM from every running Roblox client immediately.",
+            (2, 1, "⚡", "Free RAM", "Clear RAM", "#22C55E", self.IOS_GREEN,
+             "Frees unused RAM from every running Roblox client.",
              lambda: self._run_action("Cleaning RAM…", self._act_trim_all)),
         ]
         for r, c, icon, title, sub, acc, tint, tip_txt, fn in tiles:
@@ -1944,8 +1943,8 @@ class SongzaAltsApp:
 
         self._hl_mode_btns: dict[str, GlassMiniButton] = {}
         mode_defs = [
-            ("turbo", "Turbo", "Full speed while hidden (no CPU cap, stays awake off-screen) — fastest banner pulls & animations."),
-            ("fast", "Fast", "Smooth speed while hidden (stays awake off-screen + Efficiency Mode) — smooth banner pulls/eggs with lower CPU."),
+            ("turbo", "Turbo", "Full speed while hidden (no CPU cap, stays awake off-screen) — smooth gameplay & UI in any Roblox game."),
+            ("fast", "Fast", "Balanced while hidden (stays awake off-screen + Efficiency Mode) — smooth UI & animations with lower CPU."),
             ("ultra", "Ultra", "Max CPU & RAM savings (minimizes + hides + Efficiency Mode) — best for pure AFK farming with 30–70+ accounts."),
         ]
         for mkey, mlabel, mtip in mode_defs:
@@ -2023,11 +2022,11 @@ class SongzaAltsApp:
 
         hl_list_box = tk.Frame(hl_card, bg="#0B0E14", highlightthickness=1, highlightbackground="#252E40", padx=3, pady=3)
         hl_list_box.pack(fill="x")
-        hl_list_canvas = tk.Canvas(hl_list_box, bg="#0B0E14", height=36, highlightthickness=0)
+        hl_list_canvas = tk.Canvas(hl_list_box, bg="#0B0E14", height=32, highlightthickness=0)
         hl_vbar = SlimScrollbar(hl_list_box, command=hl_list_canvas.yview, bg_color="#0B0E14", width=6)
         hl_list_canvas.configure(yscrollcommand=hl_vbar.set)
         hl_vbar.pack(side="right", fill="y", padx=(2, 0))
-        hl_list_canvas.pack(side="left", fill="x", expand=True)
+        hl_list_canvas.pack(side="left", fill="both", expand=True)
         hl_list_inner = tk.Frame(hl_list_canvas, bg="#0B0E14")
         hl_list_wid = hl_list_canvas.create_window((0, 0), window=hl_list_inner, anchor="nw")
         hl_list_inner.bind("<Configure>", lambda _e: hl_list_canvas.configure(scrollregion=hl_list_canvas.bbox("all")))
@@ -2242,10 +2241,6 @@ class SongzaAltsApp:
         up_wrap.pack(fill="x", pady=(0, 2))
         up_card = tk.Frame(up_wrap, bg=self.GLASS, padx=10, pady=7)
         up_card.pack(fill="x")
-        up_left = tk.Frame(up_card, bg=self.GLASS)
-        up_left.pack(side="left", fill="x", expand=True)
-        tk.Label(up_left, text="App Update & Icon", fg=self.TEXT, bg=self.GLASS, font=("Segoe UI Semibold", 9), anchor="w").pack(fill="x")
-        tk.Label(up_left, text="Get latest update or add Desktop icon", fg=self.MUTED, bg=self.GLASS, font=("Segoe UI", 8), anchor="w").pack(fill="x")
         b_upd = GlassMiniButton(
             up_card, "↻ Update",
             lambda: self._run_action("Checking for updates…", self._act_check_update),
@@ -2263,6 +2258,11 @@ class SongzaAltsApp:
         )
         b_lnk.pack(side="right", padx=(4, 0))
         self.tip.attach(b_lnk, "Creates a SongzaALTS shortcut icon on your Windows Desktop.")
+
+        up_left = tk.Frame(up_card, bg=self.GLASS)
+        up_left.pack(side="left", fill="x", expand=True)
+        tk.Label(up_left, text="App Update & Icon", fg=self.TEXT, bg=self.GLASS, font=("Segoe UI Semibold", 9), anchor="w").pack(fill="x")
+        tk.Label(up_left, text="Update app or add icon", fg=self.MUTED, bg=self.GLASS, font=("Segoe UI", 8), anchor="w").pack(fill="x")
 
         bind_mousewheel_tree(inner, on_wheel, skip={hl_list_canvas, hl_vbar})
 
@@ -3567,7 +3567,7 @@ class SongzaAltsApp:
         }
         hints = {
             "ultra": "Ultra: Max CPU & RAM save (best for AFK 30–70+ alts)",
-            "fast": "Fast: Stays awake off-screen (smooth banner pulls + low CPU)",
+            "fast": "Fast: Stays awake off-screen (smooth UI + low CPU)",
             "turbo": "Turbo: Full game speed while hidden (no CPU limit)",
         }
         for mkey, btn in btns.items():
