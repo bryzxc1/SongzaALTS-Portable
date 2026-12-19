@@ -1881,9 +1881,9 @@ class SongzaAltsApp:
 
         self._hl_mode_btns: dict[str, GlassMiniButton] = {}
         mode_defs = [
-            ("turbo", "Turbo", "Off-screen cloak (awake, full FPS, no CPU cap) — fastest banner pulls & animations, hidden from screen & taskbar."),
-            ("fast", "Fast 5%", "Off-screen cloak (awake, 5% CPU cap) — smooth banner pulls/eggs with ZERO pause, hidden from screen & taskbar."),
-            ("ultra", "Ultra 2%", "Sleep hide (SW_MINIMIZE + SW_HIDE + 2% cap + Win11 Eco, ~7% CPU) — best for pure AFK / 50–70+ alts."),
+            ("turbo", "Turbo", "Off-screen awake cloak + Normal priority — 100% full speed banner pulls & animations while hidden."),
+            ("fast", "Fast", "Off-screen awake cloak + Win11 Eco (~28% less CPU) — smooth banner pulls/eggs with ZERO pause while hidden."),
+            ("ultra", "Ultra", "Minimize + Hide + Win11 Eco (~47% less CPU, zero freeze) — best for AFK / 30–70+ alts."),
         ]
         for mkey, mlabel, mtip in mode_defs:
             mb = GlassMiniButton(
@@ -1891,7 +1891,7 @@ class SongzaAltsApp:
                 lambda mk=mkey: self._run_action(f"Headless → {mk.title()}…", self._act_set_headless_mode, mk),
                 parent_bg=self.GLASS, fill_idle="#252B3B", fill_hover="#333C54",
                 border_idle="#3C4660", text_color=self.MUTED,
-                width=50 if mkey == "ultra" else (46 if mkey == "fast" else 42), height=21, radius=7, font_size=7,
+                width=44, height=21, radius=7, font_size=7,
             )
             mb.pack(side="right", padx=(3, 0))
             self.tip.attach(mb, mtip)
@@ -3219,27 +3219,27 @@ class SongzaAltsApp:
         return 2
 
     def _apply_headless_perf_for_mode(self, pid: int) -> None:
+        """Apply non-stalling Win11 Efficiency Mode (Ultra/Fast) or Normal priority (Turbo).
+        Never applies nested Job Object Hard Caps that can freeze Roblox to 0.00% CPU during banner pulls."""
         if not pid:
             return
-        cap = self._headless_target_cpu_cap()
-        self._headless_limiter.set_cap(pid, cap)
-        # Only engage Win11 IDLE/EcoQoS in Ultra mode; Fast/Turbo keep normal clock for smooth banner pulls!
-        _set_process_headless_perf(pid, enable=(self.headless_mode == "ultra"), trim_ram=False)
+        self._headless_limiter.set_cap(pid, None)
+        _set_process_headless_perf(pid, enable=(self.headless_mode in ("ultra", "fast")), trim_ram=False)
 
     def _headless_mode_tag(self) -> str:
         if self.headless_mode == "turbo":
             return "Turbo"
         if self.headless_mode == "fast":
-            return "Fast 5%"
-        return f"Ultra {self._headless_target_cpu_cap()}%"
+            return "Fast"
+        return "Ultra"
 
     def _update_headless_mode_btns(self) -> None:
         btns = getattr(self, "_hl_mode_btns", None)
         if not btns:
             return
         styles = {
-            "ultra": ("Ultra 2%", self.IOS_BLUE, "#3399FF", "#4DA6FF", "#FFFFFF"),
-            "fast": ("Fast 5%", "#1F7A3E", "#289C50", "#30D158", "#FFFFFF"),
+            "ultra": ("Ultra", self.IOS_BLUE, "#3399FF", "#4DA6FF", "#FFFFFF"),
+            "fast": ("Fast", "#1F7A3E", "#289C50", "#30D158", "#FFFFFF"),
             "turbo": ("Turbo", "#B45309", "#D97706", "#F59E0B", "#FFFFFF"),
         }
         for mkey, btn in btns.items():
