@@ -1,54 +1,50 @@
 # SongzaALTS Portable
 
-A lightweight, zero-dependency Windows 10/11 glass overlay for managing **30–70+ Roblox clients** with **Headless Mode**, **Triple-Guard Anti-AFK**, **RoALT Team Sync**, and **Live CPU/FPS/RAM Tuning**.
+Clean, lightweight Windows overlay & **OS-level Headless Manager** for running **30–70+ Roblox accounts** with [RoALT](https://github.com/) — works in **any Roblox game** with zero scripts, zero injection, and zero external Python packages.
+
+---
 
 ## Features
 
-- **Headless Manager (OS-Level, Anti-Tamper Safe)**
-  - Auto-hides Roblox windows using a zero-spike sequence (**nested Win32 Job Object 2% Hard CPU Cap** + **Win11 Efficiency Mode** → `SW_MINIMIZE` native render throttle → `SW_HIDE` → staggered RAM trim) with an **8s launch grace** so new clients load cleanly.
-  - Applies Windows **BelowNormal priority**, **Win10/11 Efficiency Mode (EcoQoS)**, and periodic **RAM Working Set trim** per hidden client — zero binary patching or memory injection.
-  - Click any client row in **Tuning → Headless Manager** to toggle individual accounts between `hidden` and `shown`, or use **Hide / Show All**.
-  - Automatically restores all hidden windows back to visible on exit so no client is ever left orphaned.
-- **Headless-Safe Triple-Guard Anti-AFK (30–70+ Accounts)**
-  - **Active PC Mode:** Batched off-screen `SW_SHOWNOACTIVATE` pump-wake (10 clients per batch, zero focus steal, zero screen flash) + 2x FPS-adaptive `PostMessageW` (~9s for 70 headless accounts).
-  - **AFK / Overnight Mode (≥25s idle):** Micro-peek wake + temporary priority lift + real OS 2x `SendInput(VK_F13)` + immediate re-hide & RAM trim.
-  - **Mid-Sweep & Lock-Screen Fallback:** Immediately yields focus if you move the mouse and finishes remaining headless windows via batched off-screen wake.
-- **RoALT Teams & Auto-Sync (Optional Companion)**
-  - Auto-syncs teams, renames, account lists, and window team badges with RoALT (plus a manual `↻ Sync` button).
-  - Sequential **Multi-Team Queue** with custom delay (`sec` / `min`), **Drop Banner & Reconnect**, and **Auto-Heal** for stuck/4s-crash launches.
-- **Live Tuning & Window Controls**
-  - **Tile Grid** & **Micro Grid** (responsive **8/row**, grouped by team, auto-reflows when clients join/leave), **FPS Limit**, **Live CPU Cap %**, **Free RAM** (works even without RoALT), **Quick Profiles**, **Global Hotkeys**, and **Start with Windows**.
+### Headless Mode (3 Speed Modes)
+- **Ultra** — Minimizes + hides windows with Win11 Efficiency Mode & **1–2% hard OS CPU cap** (~10% total CPU on 26+ accounts; ideal for pure AFK).
+- **Fast** — Off-screen awake cloak (invisible on screen & taskbar) + Efficiency Mode so game UI & animations keep running smoothly with lower CPU.
+- **Turbo** — Off-screen awake cloak with **no CPU limit** (lifts RoALT CPU cap automatically while active) for full speed in any game.
+- **Per-account toggle** — Click any account in the list to peek at its window (opens large in center) and click again to hide.
+
+### Triple-Guard Anti-AFK (Headless-Safe)
+- Works for **30–70+ accounts** whether windows are visible or hidden in Headless Mode.
+- **Layer 1:** Syncs RoALT's native Anti-AFK on in-game clients.
+- **Layer 2:** Batched off-screen `PostMessageW` keep-alive waves (zero focus steal while you use your PC).
+- **Layer 3:** Automatic real OS `SendInput` (`VK_F13`) sweep when the PC is idle ≥25s.
+
+### Window Alignment & Controls
+- **Tile Grid (`F7`)** & **Micro Grid (`F8`)** — Groups windows by Team in a responsive **8-per-row** layout (auto-protects fullscreen/maximized windows).
+- **Hide All (`F6`)** & **Show All (`F5`)** — Unified with Headless Mode for instant hide/show & align.
+- **AFK Farm Mode** — One-click CPU Cap + Free RAM + Anti-AFK + layout setup.
+- **Limit CPU / Free RAM / Full CPU / Retry / Fix All** — Live tuning and crash/stuck-launch recovery.
+
+### Teams & Queue Manager
+- Auto-syncs teams & accounts from RoALT (`↻ Sync`).
+- **Edit Accounts (`✎`)** — Searchable, naturally sorted, scrollable account picker with `All` / `Clear`, `LOCKED` indicator, and pinned `Save Team` button.
+- **Reconnect Dropped Only (`↻`)** — Relaunches only missing accounts in a team.
+- **Multi-Team Queue** — Launch checked teams sequentially with custom `sec`/`min` delay.
+- **Hold-to-Stop** — Safe hold-to-confirm buttons for closing one team or all clients.
+
+### Tuning, Auto-Heal & Auto-Update
+- **FPS Limit** & **Live CPU Cap %** + quick presets (`Max Alts`, `Balanced`, `Full Speed`).
+- **Global Hotkeys** (`F5`–`F8` customizable), **Window Team Tags**, **Start with Windows**, and **Desktop Shortcut (`★ Icon`)** with custom SongzaALTS icon.
+- **Auto-Heal Monitor** & structured **Logs** (`OK`, `INFO`, `WARN`, `ALRT`).
+- **1-Click GitHub Self-Update (`↻ Update`)** — Keeps `roalt_overlay.py`, `Launch_SongzaALTS.bat`, and `songza_icon.ico` up to date without losing your saved settings or teams.
+
+---
 
 ## Requirements
+- Windows 10 or 11
+- Python 3.9+ (stdlib only — no `pip install` needed)
+- RoALT (optional, for team launching & account syncing)
 
-- **Windows 10 / 11**
-- **Python 3.9+** (standard installer with Tkinter — no `pip install` required)
-- *(Optional)* **RoALT** installed in its default `%LOCALAPPDATA%\Programs\RoALT\RoALT.exe` path for Teams, CPU Cap, and Auto-Heal features. Headless Manager, Win32 Anti-AFK, and Free RAM work standalone even without RoALT.
-
-## Quick Start
-
-1. Download this repository (Code → **Download ZIP**) and extract it anywhere, or clone it:
-   ```powershell
-   git clone https://github.com/bryzxc1/SongzaALTS-Portable.git
-   cd SongzaALTS-Portable
-   ```
-2. Double-click **`Launch_SongzaALTS.bat`** (auto-checks GitHub for updates on launch, skips cleanly if offline).
-3. Open **Tuning → Headless Manager** (or click **Headless Manager** on the **Controls** tab) to enable headless mode and adjust your scan interval.
-
-## Auto-Update
-
-- **Automatic on Relaunch:** Double-clicking `Launch_SongzaALTS.bat` automatically pulls the latest `roalt_overlay.py` from GitHub before starting.
-- **In-App Button:** Open **Tuning → Auto-Update → `↻ Update`** to pull the latest release and relaunch without losing settings or showing hidden headless windows.
-- **PowerShell One-Liner** (run inside your `SongzaALTS_Portable` folder to update & relaunch anytime):
-  ```powershell
-  iwr "https://raw.githubusercontent.com/bryzxc1/SongzaALTS-Portable/main/roalt_overlay.py" -OutFile roalt_overlay.py; iwr "https://raw.githubusercontent.com/bryzxc1/SongzaALTS-Portable/main/Launch_SongzaALTS.bat" -OutFile Launch_SongzaALTS.bat; .\Launch_SongzaALTS.bat
-  ```
-
-## Files
-
-| File | Description |
-| --- | --- |
-| `roalt_overlay.py` | Main portable Python application (Win32 + Tkinter, zero third-party deps) |
-| `Launch_SongzaALTS.bat` | One-click silent launcher (`pythonw` / `pyw`) |
-
-*Local configuration files (`songza_settings.json`, `songza_teams.json`, `songza.pid`) are created automatically on first launch and excluded from Git.*
+## Usage
+1. Clone or download this folder anywhere on your PC.
+2. Double-click **`Launch_SongzaALTS.bat`** (auto-updates from GitHub on launch).
+3. Click **Tuning → `★ Icon`** to add the SongzaALTS icon shortcut to your Desktop.

@@ -90,6 +90,21 @@ def check_and_apply_update(timeout: float = 5.0) -> tuple[bool, str]:
         except Exception:
             pass
 
+        # 3. Also sync songza_icon.ico if changed
+        try:
+            remote_ico = _fetch("songza_icon.ico")
+            if len(remote_ico) > 1000 and remote_ico[:4] == b"\x00\x00\x01\x00":
+                ico_path = os.path.join(BASE_DIR, "songza_icon.ico")
+                local_ico = open(ico_path, "rb").read() if os.path.exists(ico_path) else b""
+                if remote_ico != local_ico:
+                    tmp_ico = ico_path + ".update.tmp"
+                    with open(tmp_ico, "wb") as f:
+                        f.write(remote_ico)
+                    os.replace(tmp_ico, ico_path)
+                    updated_files.append("songza_icon.ico")
+        except Exception:
+            pass
+
         if updated_files:
             return (True, f"Updated ({', '.join(updated_files)})")
         return (False, "Already up to date")
@@ -262,8 +277,10 @@ class _WINDOWPLACEMENT(ctypes.Structure):
 def create_desktop_shortcut() -> str:
     """Create a portable SongzaALTS.lnk shortcut on the current user's Desktop (works on any Windows 10/11 PC)."""
     bat_path = os.path.join(BASE_DIR, "Launch_SongzaALTS.bat")
+    ico_path = os.path.join(BASE_DIR, "songza_icon.ico")
     target = bat_path if os.path.exists(bat_path) else sys.executable
     args = "" if os.path.exists(bat_path) else f'"{os.path.abspath(__file__)}"'
+    icon_loc = f"{ico_path},0" if os.path.exists(ico_path) else "$env:SystemRoot\\System32\\imageres.dll,109"
     ps = (
         "$ws = New-Object -ComObject WScript.Shell; "
         "$desk = [Environment]::GetFolderPath('Desktop'); "
@@ -272,8 +289,8 @@ def create_desktop_shortcut() -> str:
         f"$lnk.Arguments = '{args.replace(chr(39), chr(39)*2)}'; "
         f"$lnk.WorkingDirectory = '{BASE_DIR.replace(chr(39), chr(39)*2)}'; "
         "$lnk.WindowStyle = 7; "
-        "$lnk.Description = 'SongzaALTS Portable'; "
-        "$lnk.IconLocation = \"$env:SystemRoot\\System32\\imageres.dll,109\"; "
+        "$lnk.Description = 'SongzaALTS Portable - Roblox Multi-Account & Headless Manager'; "
+        f"$lnk.IconLocation = '{icon_loc.replace(chr(39), chr(39)*2)}'; "
         "$lnk.Save()"
     )
     subprocess.check_call(["powershell", "-NoProfile", "-Command", ps], creationflags=CREATE_NO_WINDOW)
@@ -795,11 +812,11 @@ class GlassToggle(tk.Canvas):
     def _draw(self) -> None:
         self.delete("all")
         fill = lerp_color(self._off_color, self._on_color, self._pos)
-        border = lerp_color("#50566B", "#7BE89A", self._pos)
-        draw_rounded_rect(self, 1, 1, 43, 23, 11, fill=fill, outline=border, width=1)
-        kx = 3 + self._pos * 20
-        self.create_oval(kx, 4, kx + 18, 22, fill="#11131A", outline="")
-        self.create_oval(kx, 3, kx + 18, 21, fill="#FFFFFF", outline="")
+        border = lerp_color("#3D4659", self._on_color, 0.45 * self._pos)
+        draw_rounded_rect(self, 2, 2, 42, 22, 10, fill=fill, outline=border, width=1)
+        kx = 4 + self._pos * 18
+        self.create_oval(kx, 5, kx + 16, 21, fill="#0D1017", outline="")
+        self.create_oval(kx, 4, kx + 16, 20, fill="#F8FAFC", outline="")
 
 
 class GlassMiniButton(tk.Canvas):
@@ -975,14 +992,14 @@ class GlassSegmentedControl(tk.Canvas):
 
     def _animate(self) -> None:
         diff = self._index - self._pos
-        if abs(diff) < 0.025:
+        if abs(diff) < 0.04:
             self._pos = float(self._index)
             self._draw()
             self._anim = False
             return
-        self._pos += diff * 0.34
+        self._pos += diff * 0.45
         self._draw()
-        self.after(16, self._animate)
+        self.after(12, self._animate)
 
     def _draw(self) -> None:
         self.delete("all")
@@ -990,13 +1007,13 @@ class GlassSegmentedControl(tk.Canvas):
         h = max(28, self.winfo_height() if self.winfo_height() > 1 else 32)
         n = len(self._tabs)
         seg_w = (w - 6) / n
-        draw_rounded_rect(self, 1, 1, w - 1, h - 1, 11, fill="#151923", outline="#283142", width=1)
+        draw_rounded_rect(self, 1, 1, w - 1, h - 1, 10, fill="#131722", outline="#252E40", width=1)
         px1 = 3 + self._pos * seg_w
         px2 = px1 + seg_w
-        draw_rounded_rect(self, px1, 3, px2, h - 3, 9, fill="#243047", outline="#3B82F6", width=1)
+        draw_rounded_rect(self, px1, 3, px2, h - 3, 8, fill="#1F2B42", outline="#38BDF8", width=1)
         for i, title in enumerate(self._tabs):
             cx = 3 + (i + 0.5) * seg_w
-            fg = "#F8FAFC" if i == self._index else "#94A3B8"
+            fg = "#FFFFFF" if i == self._index else "#94A3B8"
             self.create_text(cx, h / 2, text=title, fill=fg, font=("Segoe UI Semibold", 8), anchor="center")
 
 
@@ -1486,6 +1503,12 @@ class SongzaAltsApp:
 
         self.root = tk.Tk()
         self.root.title("SongzaALTS")
+        try:
+            ico_p = os.path.join(BASE_DIR, "songza_icon.ico")
+            if os.path.exists(ico_p):
+                self.root.iconbitmap(ico_p)
+        except Exception:
+            pass
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.root.overrideredirect(True)
         self.root.attributes("-topmost", True)
@@ -2210,31 +2233,31 @@ class SongzaAltsApp:
             self.hk_boxes[key_id] = box
             self.tip.attach(box, f"{tip_t} Press Backspace to turn off.")
 
-        # Window Team Labels Toggle
+        # Window Team Labels Toggle (pack toggle FIRST so label frame can never squeeze/clip it)
         bdg_wrap = tk.Frame(inner, bg=self.GLASS_BORDER, padx=1, pady=1)
         bdg_wrap.pack(fill="x", pady=(0, 5))
         bdg_card = tk.Frame(bdg_wrap, bg=self.GLASS, padx=10, pady=7)
         bdg_card.pack(fill="x")
-        bdg_left = tk.Frame(bdg_card, bg=self.GLASS)
-        bdg_left.pack(side="left", fill="x", expand=True)
-        tk.Label(bdg_left, text="Window Team Tags", fg=self.TEXT, bg=self.GLASS, font=("Segoe UI Semibold", 9), anchor="w").pack(fill="x")
-        tk.Label(bdg_left, text="Show account & team name on titlebars", fg=self.MUTED, bg=self.GLASS, font=("Segoe UI", 8), anchor="w").pack(fill="x")
         self.badge_toggle = GlassToggle(bdg_card, initial=self.badges_enabled, on_toggle=self._toggle_badges, bg_color=self.GLASS, on_color=self.IOS_BLUE)
         self.badge_toggle.pack(side="right", padx=(8, 0))
         self.tip.attach(self.badge_toggle, "Displays a clean Username + Team tag on each visible Roblox window titlebar.")
+        bdg_left = tk.Frame(bdg_card, bg=self.GLASS)
+        bdg_left.pack(side="left", fill="x", expand=True)
+        tk.Label(bdg_left, text="Window Team Tags", fg=self.TEXT, bg=self.GLASS, font=("Segoe UI Semibold", 9), anchor="w").pack(fill="x")
+        tk.Label(bdg_left, text="Show account & team on titlebar", fg=self.MUTED, bg=self.GLASS, font=("Segoe UI", 8), anchor="w").pack(fill="x")
 
-        # Auto-Start with Windows Toggle
+        # Auto-Start with Windows Toggle (pack toggle FIRST so label frame can never squeeze/clip it)
         as_wrap = tk.Frame(inner, bg=self.GLASS_BORDER, padx=1, pady=1)
         as_wrap.pack(fill="x", pady=(0, 5))
         as_card = tk.Frame(as_wrap, bg=self.GLASS, padx=10, pady=7)
         as_card.pack(fill="x")
-        as_left = tk.Frame(as_card, bg=self.GLASS)
-        as_left.pack(side="left", fill="x", expand=True)
-        tk.Label(as_left, text="Start with Windows", fg=self.TEXT, bg=self.GLASS, font=("Segoe UI Semibold", 9), anchor="w").pack(fill="x")
-        tk.Label(as_left, text="Open SongzaALTS automatically on boot", fg=self.MUTED, bg=self.GLASS, font=("Segoe UI", 8), anchor="w").pack(fill="x")
         self.autostart_toggle = GlassToggle(as_card, initial=self.autostart_enabled, on_toggle=self._toggle_autostart, bg_color=self.GLASS, on_color=self.IOS_GREEN)
         self.autostart_toggle.pack(side="right", padx=(8, 0))
         self.tip.attach(self.autostart_toggle, "Automatically starts SongzaALTS when you sign in to Windows.")
+        as_left = tk.Frame(as_card, bg=self.GLASS)
+        as_left.pack(side="left", fill="x", expand=True)
+        tk.Label(as_left, text="Start with Windows", fg=self.TEXT, bg=self.GLASS, font=("Segoe UI Semibold", 9), anchor="w").pack(fill="x")
+        tk.Label(as_left, text="Launch automatically on boot", fg=self.MUTED, bg=self.GLASS, font=("Segoe UI", 8), anchor="w").pack(fill="x")
 
         # Auto-Update & Desktop Shortcut Card
         up_wrap = tk.Frame(inner, bg=self.GLASS_BORDER, padx=1, pady=1)
@@ -2420,11 +2443,12 @@ class SongzaAltsApp:
         for p in self._pages:
             p.pack_forget()
         self._pages[idx].pack(fill="both", expand=True)
+        self._fit_height()
         if idx == 1:
-            self._rebuild_teams_grid()
+            # Defer rebuild slightly so tab pill animation completes smoothly with zero stutter
+            self.root.after(90, lambda: self._rebuild_teams_grid() if self.active_tab == 1 else None)
         elif idx == 2:
             self._headless_wake_evt.set()
-        self.root.after(10, self._fit_height)
 
     # ==================== HOTKEYS & AUTO-START ====================
 
