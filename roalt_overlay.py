@@ -1293,6 +1293,8 @@ class SongzaAltsApp:
         self.anti_afk_enabled = bool(self._prefs.get("anti_afk", True))
         self.headless_enabled = bool(self._prefs.get("headless_enabled", False))
         self.headless_scan_interval = clamp_headless_interval(int(self._prefs.get("headless_scan_interval", 10)))
+        hm = str(self._prefs.get("headless_mode", "ultra")).lower()
+        self.headless_mode: str = hm if hm in ("ultra", "fast", "turbo") else "ultra"
         self.collapsed = False
         self.ghost_mode = bool(self._prefs.get("ghost_mode", False))
         self.badges_enabled = bool(self._prefs.get("badges_enabled", True))
@@ -1419,6 +1421,7 @@ class SongzaAltsApp:
                 "anti_afk": self.anti_afk_enabled,
                 "headless_enabled": self.headless_enabled,
                 "headless_scan_interval": self.headless_scan_interval,
+                "headless_mode": self.headless_mode,
                 "auto_heal": self.auto_heal_enabled,
                 "custom_fps": self.custom_fps,
                 "custom_cpu_cap": self.custom_cpu_cap,
@@ -1868,7 +1871,30 @@ class SongzaAltsApp:
             border_idle="#4DA6FF", text_color="#FFFFFF", width=38, height=22, radius=7, font_size=7,
         )
         b_hl_hide.pack(side="right", padx=(0, 3))
-        self.tip.attach(b_hl_hide, "Hide all running Roblox windows into Headless Mode (EcoQoS + RAM trim) right now.")
+        self.tip.attach(b_hl_hide, "Hide all running Roblox windows into Headless Mode right now.")
+
+        hl_mode_row = tk.Frame(hl_card, bg=self.GLASS)
+        hl_mode_row.pack(fill="x", pady=(0, 6))
+        tk.Label(hl_mode_row, text="Speed", fg=self.MUTED, bg=self.GLASS, font=("Segoe UI Semibold", 8)).pack(side="left")
+
+        self._hl_mode_btns: dict[str, GlassMiniButton] = {}
+        mode_defs = [
+            ("turbo", "Turbo", "Full FPS while hidden (no CPU cap, no sleep) — fastest banner pulls & animations."),
+            ("fast", "Fast 5%", "Balanced hidden mode (5% CPU cap, stays awake) — smooth banner pulls/eggs with low CPU."),
+            ("ultra", "Ultra 2%", "Lowest CPU (~7% total) — minimizes + hides + 2% cap + Win11 Eco (best for AFK / 50–70+ alts)."),
+        ]
+        for mkey, mlabel, mtip in mode_defs:
+            mb = GlassMiniButton(
+                hl_mode_row, mlabel,
+                lambda mk=mkey: self._run_action(f"Headless → {mk.title()}…", self._act_set_headless_mode, mk),
+                parent_bg=self.GLASS, fill_idle="#252B3B", fill_hover="#333C54",
+                border_idle="#3C4660", text_color=self.MUTED,
+                width=50 if mkey == "ultra" else (46 if mkey == "fast" else 42), height=21, radius=7, font_size=7,
+            )
+            mb.pack(side="right", padx=(3, 0))
+            self.tip.attach(mb, mtip)
+            self._hl_mode_btns[mkey] = mb
+        self._update_headless_mode_btns()
 
         hl_list_box = tk.Frame(hl_card, bg="#0D1017", highlightthickness=1, highlightbackground="#262C3D", padx=3, pady=3)
         hl_list_box.pack(fill="x")
@@ -3180,11 +3206,63 @@ class SongzaAltsApp:
 
     # ==================== HEADLESS MANAGER ENGINE ====================
 
-    def _headless_target_cpu_cap(self) -> int:
-        """Hard OS CPU cap % for hidden headless clients (uses Tuning cap if <=2%, otherwise 2% max)."""
+    def _headless_target_cpu_cap(self) -> Optional[int]:
+        """Hard OS CPU cap % for hidden headless clients based on Headless Speed Mode (ultra=2%, fast=5%, turbo=None)."""
+        if self.headless_mode == "turbo":
+            return None
+        if self.headless_mode == "fast":
+            return 5
         if self.custom_cpu_cap is not None:
             return max(1, min(2, int(self.custom_cpu_cap)))
         return 2
+
+    def _apply_headless_perf_for_mode(self, pid: int) -> None:
+        if not pid:
+            return
+        cap = self._headless_target_cpu_cap()
+        self._headless_limiter.set_cap(pid, cap)
+        # Only engage Win11 IDLE/EcoQoS in Ultra mode; Fast/Turbo keep normal clock for smooth banner pulls!
+        _set_process_headless_perf(pid, enable=(self.headless_mode == "ultra"), trim_ram=False)
+
+    def _headless_mode_tag(self) -> str:
+        if self.headless_mode == "turbo":
+            return "Turbo"
+        if self.headless_mode == "fast":
+            return "Fast 5%"
+        return f"Ultra {self._headless_target_cpu_cap()}%"
+
+    def _update_headless_mode_btns(self) -> None:
+        btns = getattr(self, "_hl_mode_btns", None)
+        if not btns:
+            return
+        styles = {
+            "ultra": ("Ultra 2%", self.IOS_BLUE, "#3399FF", "#4DA6FF", "#FFFFFF"),
+            "fast": ("Fast 5%", "#1F7A3E", "#289C50", "#30D158", "#FFFFFF"),
+            "turbo": ("Turbo", "#B45309", "#D97706", "#F59E0B", "#FFFFFF"),
+        }
+        for mkey, btn in btns.items():
+            lbl, fi, fh, bi, _tc = styles[mkey]
+            if mkey == self.headless_mode:
+                btn.set_text(lbl, fill_idle=fi, fill_hover=fh, border_idle=bi)
+            else:
+                btn.set_text(lbl, fill_idle="#252B3B", fill_hover="#333C54", border_idle="#3C4660")
+
+    def _act_set_headless_mode(self, mode: str) -> str:
+        if mode not in ("ultra", "fast", "turbo"):
+            mode = "ultra"
+        self.headless_mode = mode
+        self._save_settings()
+        self.root.after(0, self._update_headless_mode_btns)
+
+        wins = self._collect_roblox_windows_detailed()
+        hidden_items = [
+            (h, p) for h, p, _t in wins
+            if (h in self._headless_hwnds) or (not ctypes.windll.user32.IsWindowVisible(h))
+        ]
+        if hidden_items:
+            self._batch_hide_headless(hidden_items)
+        self._headless_wake_evt.set()
+        return f"Headless: {self._headless_mode_tag()} ({len(hidden_items)} hidden)"
 
     def _schedule_staggered_ram_trim(self, pids: list[int], initial_delay: float = 1.6) -> None:
         """Defer & stagger Working Set trims (35ms/PID) so hiding 26-70 clients never causes a page-fault CPU spike."""
@@ -3205,7 +3283,7 @@ class SongzaAltsApp:
         threading.Thread(target=worker, daemon=True).start()
 
     def _batch_hide_headless(self, items: list[tuple[int, int]]) -> int:
-        """Zero-spike batch hide: Hard CPU Cap + EcoQoS -> SW_MINIMIZE (native Roblox render throttle) -> SW_HIDE -> staggered RAM trim."""
+        """Zero-spike batch hide supporting Ultra (minimize+hide+2% Eco), Fast (awake hide+5%), and Turbo (awake hide, no cap)."""
         u32 = ctypes.windll.user32
         if not items:
             return 0
@@ -3213,11 +3291,15 @@ class SongzaAltsApp:
         class RECT(ctypes.Structure):
             _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long), ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
 
-        cap_pct = self._headless_target_cpu_cap()
+        use_minimize = (self.headless_mode == "ultra")
         now_m = time.monotonic()
+        vx = u32.GetSystemMetrics(76)
+        vw = u32.GetSystemMetrics(78) or u32.GetSystemMetrics(0)
+        off_x = vx + vw + 80
         valid: list[tuple[int, int]] = []
+        woke_offscreen: list[tuple[int, Optional[tuple[int, int, int, int]]]] = []
         with self._headless_pulse_lock:
-            # Phase 1: Save rects, apply Job Object Hard CPU Cap + Win11 Efficiency Mode, then SW_MINIMIZE (stops D3D spin!)
+            # Phase 1: Save rects & apply mode CPU/Eco profile
             for hwnd, pid in items:
                 if not u32.IsWindow(hwnd):
                     continue
@@ -3227,20 +3309,30 @@ class SongzaAltsApp:
                         w, h = rc.right - rc.left, rc.bottom - rc.top
                         if w >= 100 and h >= 80:
                             self._headless_saved_rects[hwnd] = (rc.left, rc.top, w, h)
-                if pid:
-                    self._headless_limiter.set_cap(pid, cap_pct)
-                    _set_process_headless_perf(pid, enable=True, trim_ram=False)
-                if not u32.IsIconic(hwnd):
-                    u32.ShowWindow(hwnd, 6)  # SW_MINIMIZE -> triggers WM_SIZE(SIZE_MINIMIZED) render throttle
+                self._apply_headless_perf_for_mode(pid)
+                if use_minimize:
+                    if not u32.IsIconic(hwnd):
+                        u32.ShowWindow(hwnd, 6)  # SW_MINIMIZE -> native Roblox render throttle (~7% total CPU)
+                else:
+                    # Fast / Turbo: if previously minimized by Ultra mode, wake off-screen so Roblox exits sleep-throttle!
+                    if u32.IsIconic(hwnd):
+                        saved = self._headless_saved_rects.get(hwnd)
+                        ow, oh = (saved[2], saved[3]) if saved else (640, 480)
+                        oy = max(0, saved[1]) if saved else 40
+                        _set_window_normal_rect(hwnd, off_x, oy, ow, oh)
+                        u32.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE off-screen (zero flash, zero focus steal)
+                        woke_offscreen.append((hwnd, saved))
                 valid.append((hwnd, pid))
 
             if not valid:
                 return 0
 
-            # Single brief settle for the whole batch so Roblox enters SIZE_MINIMIZED throttle before SW_HIDE
-            time.sleep(0.12 if len(valid) > 1 else 0.04)
+            if use_minimize:
+                time.sleep(0.12 if len(valid) > 1 else 0.04)
+            elif woke_offscreen:
+                time.sleep(0.08)
 
-            # Phase 2: SW_HIDE removes every client from taskbar (Apps 0) while staying minimized/throttled
+            # Phase 2: SW_HIDE removes every client from screen & taskbar (Apps 0)
             for hwnd, _pid in valid:
                 if u32.IsWindow(hwnd):
                     u32.ShowWindow(hwnd, 0)  # SW_HIDE
@@ -3251,6 +3343,9 @@ class SongzaAltsApp:
                     existing_b = self._badge_windows.get(hwnd)
                     if existing_b:
                         self.root.after(0, lambda bw=existing_b[0]: bw.withdraw() if bw.winfo_exists() else None)
+            for hwnd, saved in woke_offscreen:
+                if saved and u32.IsWindow(hwnd):
+                    _set_window_normal_rect(hwnd, saved[0], saved[1], saved[2], saved[3])
 
         # Phase 3: Staggered RAM trim 1.6s later (zero hard page-fault CPU spike!)
         self._schedule_staggered_ram_trim([p for _h, p in valid], initial_delay=1.6)
@@ -3319,8 +3414,7 @@ class SongzaAltsApp:
             self._headless_manual_shown.clear()
             count = self._batch_hide_headless([(h, p) for h, p, _t in wins])
             self._headless_wake_evt.set()
-            cap_pct = self._headless_target_cpu_cap()
-            return f"Headless ON ({count}/{len(wins)} • {cap_pct}% cap)"
+            return f"Headless ON ({count}/{len(wins)} • {self._headless_mode_tag()})"
         else:
             count = 0
             self._headless_manual_shown.clear()
@@ -3344,8 +3438,7 @@ class SongzaAltsApp:
         wins = self._collect_roblox_windows_detailed()
         hidden = self._batch_hide_headless([(h, p) for h, p, _t in wins])
         self._headless_wake_evt.set()
-        cap_pct = self._headless_target_cpu_cap()
-        return f"Headless hid {hidden}/{len(wins)} ({cap_pct}% cap)"
+        return f"Headless hid {hidden}/{len(wins)} ({self._headless_mode_tag()})"
 
     def _act_headless_show_all(self) -> str:
         wins = self._collect_roblox_windows_detailed()
@@ -3447,9 +3540,7 @@ class SongzaAltsApp:
                                     to_hide_batch.append((hwnd, pid))
                             else:
                                 self._headless_hwnds.add(hwnd)
-                                if pid:
-                                    self._headless_limiter.set_cap(pid, cap_pct)
-                                    _set_process_headless_perf(pid, enable=True, trim_ram=False)
+                                self._apply_headless_perf_for_mode(pid)
                                 # Periodic staggered RAM trim every 5 mins on already-hidden headless clients
                                 if now_m - self._headless_last_trim_ts.get(hwnd, 0.0) >= 300.0:
                                     to_trim_pids.append(pid)
@@ -3483,11 +3574,12 @@ class SongzaAltsApp:
         hidden_cnt = sum(1 for _h, _p, _l, hid in rows if hid)
 
         if getattr(self, "headless_ctrl_sub", None):
+            mtag = self._headless_mode_tag()
             if self.headless_enabled:
-                txt = f"{hidden_cnt}/{total} hidden • Anti-AFK safe" if total else f"Auto-scan {self.headless_scan_interval}s • 0 clients"
+                txt = f"{hidden_cnt}/{total} hidden • {mtag}" if total else f"Auto-scan {self.headless_scan_interval}s • {mtag}"
                 col = self.IOS_SKY if hidden_cnt else self.IOS_GREEN
             elif hidden_cnt > 0:
-                txt = f"{hidden_cnt}/{total} hidden (manual) • AFK safe"
+                txt = f"{hidden_cnt}/{total} hidden • {mtag}"
                 col = self.IOS_SKY
             else:
                 txt = f"Off • {total} client{'s' if total != 1 else ''}"
@@ -3495,14 +3587,15 @@ class SongzaAltsApp:
             self.headless_ctrl_sub.configure(text=txt, fg=col)
 
         if getattr(self, "headless_tuning_sub", None):
+            mtag = self._headless_mode_tag()
             if self.headless_enabled:
-                t_txt = f"Active ({self.headless_scan_interval}s) • {hidden_cnt}/{total} hidden • Anti-AFK safe"
+                t_txt = f"{mtag} ({self.headless_scan_interval}s) • {hidden_cnt}/{total} hidden"
                 t_col = self.IOS_SKY if hidden_cnt else self.IOS_GREEN
             elif hidden_cnt > 0:
-                t_txt = f"Manual • {hidden_cnt}/{total} hidden • Click row to toggle"
+                t_txt = f"Manual • {hidden_cnt}/{total} hidden • {mtag}"
                 t_col = self.IOS_SKY
             else:
-                t_txt = "Auto-hides clients + Eco/RAM trim (Anti-AFK safe)"
+                t_txt = "Ultra=lowest CPU • Fast/Turbo=fast banner pulls"
                 t_col = self.MUTED
             self.headless_tuning_sub.configure(text=t_txt, fg=t_col)
 
@@ -4760,6 +4853,7 @@ class SongzaAltsApp:
             except Exception:
                 return 0
             finally:
+                use_min = (self.headless_mode == "ultra")
                 rehide_list: list[tuple[int, int, Optional[tuple[int, int, int, int]]]] = []
                 for hwnd, pid, was_hidden, orig_rect, _cx, _cy in active:
                     still_headless = was_hidden and (
@@ -4768,15 +4862,15 @@ class SongzaAltsApp:
                     )
                     if still_headless:
                         try:
-                            if pid:
-                                self._headless_limiter.set_cap(pid, cap_pct)
-                                _set_process_headless_perf(pid, enable=True, trim_ram=False)
-                            u32.ShowWindow(hwnd, 6)  # SW_MINIMIZE first -> native Roblox render throttle!
+                            self._apply_headless_perf_for_mode(pid)
+                            if use_min:
+                                u32.ShowWindow(hwnd, 6)  # SW_MINIMIZE first -> native Roblox render throttle!
                             rehide_list.append((hwnd, pid, orig_rect))
                         except Exception:
                             pass
                 if rehide_list:
-                    time.sleep(0.05)
+                    if use_min:
+                        time.sleep(0.05)
                     for hwnd, _pid, orig_rect in rehide_list:
                         try:
                             u32.ShowWindow(hwnd, 0)  # SW_HIDE
@@ -4828,11 +4922,10 @@ class SongzaAltsApp:
                         or (self.headless_enabled and hwnd not in self._headless_manual_shown)
                     )
                     if still_headless:
-                        if pid:
-                            self._headless_limiter.set_cap(pid, cap_pct)
-                            _set_process_headless_perf(pid, enable=True, trim_ram=False)
-                        u32.ShowWindow(hwnd, 6)  # SW_MINIMIZE -> native Roblox throttle
-                        time.sleep(0.04)
+                        self._apply_headless_perf_for_mode(pid)
+                        if self.headless_mode == "ultra":
+                            u32.ShowWindow(hwnd, 6)  # SW_MINIMIZE -> native Roblox throttle
+                            time.sleep(0.04)
                         u32.ShowWindow(hwnd, 0)  # SW_HIDE
                     elif lifted_perf and pid and self.custom_cpu_cap is None:
                         _set_process_headless_perf(pid, enable=False, trim_ram=False)
