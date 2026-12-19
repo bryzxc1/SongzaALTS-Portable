@@ -3556,17 +3556,17 @@ class SongzaAltsApp:
     # ==================== HEADLESS MANAGER ENGINE ====================
 
     def _headless_target_cpu_cap(self) -> Optional[int]:
-        """Hard OS CPU cap % for hidden headless clients based on Headless Speed Mode (ultra=2%, fast=5%, turbo=None)."""
+        """Hard OS CPU cap % for hidden headless clients (ultra=3-4% safe floor ~0.5% TM, fast=5%, turbo=None)."""
         if self.headless_mode == "turbo":
             return None
         if self.headless_mode == "fast":
             return 5
         if self.custom_cpu_cap is not None:
-            return max(1, min(2, int(self.custom_cpu_cap)))
-        return 2
+            return max(3, min(4, int(self.custom_cpu_cap)))
+        return 3
 
     def _apply_headless_perf_for_mode(self, pid: int) -> None:
-        """Ultra applies 1-2% OS Job hard cap + Eco for ~10% total CPU on 26+ alts.
+        """Ultra applies 3-4% OS Job hard cap (~0.5% per client in Task Manager) + Eco so Anti-AFK stays alive.
         Fast/Turbo lift the Job hard cap so UI/animations never stall."""
         if not pid:
             return
@@ -3591,7 +3591,7 @@ class SongzaAltsApp:
             "turbo": ("Turbo", "#B45309", "#D97706", "#F59E0B"),
         }
         hints = {
-            "ultra": "Ultra: 1–2% hard CPU cap + Eco (lowest CPU for 30–70+ AFK)",
+            "ultra": "Ultra: 3–4% safe cap + Eco (~0.5% each, Anti-AFK safe)",
             "fast": "Fast: Stays awake off-screen (smooth UI + low CPU)",
             "turbo": "Turbo: Full game speed while hidden (no CPU limit)",
         }
