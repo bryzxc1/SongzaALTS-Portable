@@ -259,7 +259,28 @@ class _WINDOWPLACEMENT(ctypes.Structure):
     ]
 
 
-def _set_window_normal_rect(hwnd: int, x: int, y: int, w: int, h: int) -> bool:
+def create_desktop_shortcut() -> str:
+    """Create a portable SongzaALTS.lnk shortcut on the current user's Desktop (works on any Windows 10/11 PC)."""
+    bat_path = os.path.join(BASE_DIR, "Launch_SongzaALTS.bat")
+    target = bat_path if os.path.exists(bat_path) else sys.executable
+    args = "" if os.path.exists(bat_path) else f'"{os.path.abspath(__file__)}"'
+    ps = (
+        "$ws = New-Object -ComObject WScript.Shell; "
+        "$desk = [Environment]::GetFolderPath('Desktop'); "
+        "$lnk = $ws.CreateShortcut((Join-Path $desk 'SongzaALTS.lnk')); "
+        f"$lnk.TargetPath = '{target.replace(chr(39), chr(39)*2)}'; "
+        f"$lnk.Arguments = '{args.replace(chr(39), chr(39)*2)}'; "
+        f"$lnk.WorkingDirectory = '{BASE_DIR.replace(chr(39), chr(39)*2)}'; "
+        "$lnk.WindowStyle = 7; "
+        "$lnk.Description = 'SongzaALTS Portable'; "
+        "$lnk.IconLocation = \"$env:SystemRoot\\System32\\imageres.dll,109\"; "
+        "$lnk.Save()"
+    )
+    subprocess.check_call(["powershell", "-NoProfile", "-Command", ps], creationflags=CREATE_NO_WINDOW)
+    return "Desktop shortcut created!"
+
+
+def _set_window_normal_rect(hwnd: int, x: int, y: int, w: int, h: int, preserve_show: bool = True) -> bool:
     """Update a window's restored rcNormalPosition even while minimized/hidden (prevents -32000 coords & screen flash)."""
     try:
         u32 = ctypes.windll.user32
@@ -267,6 +288,8 @@ def _set_window_normal_rect(hwnd: int, x: int, y: int, w: int, h: int) -> bool:
         wp.length = ctypes.sizeof(_WINDOWPLACEMENT)
         if not u32.GetWindowPlacement(hwnd, ctypes.byref(wp)):
             return False
+        if not preserve_show:
+            wp.showCmd = 1  # SW_SHOWNORMAL
         wp.rcNormalPosition.left = int(x)
         wp.rcNormalPosition.top = int(y)
         wp.rcNormalPosition.right = int(x + max(120, w))
@@ -2052,23 +2075,32 @@ class SongzaAltsApp:
         self.autostart_toggle.pack(side="right", padx=(8, 0))
         self.tip.attach(self.autostart_toggle, "Automatically launches SongzaALTS every time Windows starts.")
 
-        # 7. Auto-Update from GitHub Card
+        # 7. Auto-Update & Desktop Shortcut Card
         up_wrap = tk.Frame(inner, bg=self.GLASS_BORDER, padx=1, pady=1)
         up_wrap.pack(fill="x", pady=(4, 2))
         up_card = tk.Frame(up_wrap, bg=self.GLASS, padx=10, pady=7)
         up_card.pack(fill="x")
         up_left = tk.Frame(up_card, bg=self.GLASS)
         up_left.pack(side="left", fill="x", expand=True)
-        tk.Label(up_left, text="Auto-Update", fg=self.TEXT, bg=self.GLASS, font=("Segoe UI Semibold", 9), anchor="w").pack(fill="x")
-        tk.Label(up_left, text="Pull latest from GitHub & relaunch", fg=self.MUTED, bg=self.GLASS, font=("Segoe UI", 8), anchor="w").pack(fill="x")
+        tk.Label(up_left, text="Update & Shortcut", fg=self.TEXT, bg=self.GLASS, font=("Segoe UI Semibold", 9), anchor="w").pack(fill="x")
+        tk.Label(up_left, text="GitHub auto-update or Desktop icon", fg=self.MUTED, bg=self.GLASS, font=("Segoe UI", 8), anchor="w").pack(fill="x")
         b_upd = GlassMiniButton(
             up_card, "↻ Update",
             lambda: self._run_action("Checking GitHub updates…", self._act_check_update),
             parent_bg=self.GLASS, fill_idle=self.IOS_BLUE, fill_hover="#3399FF",
-            border_idle="#4DA6FF", text_color="#FFFFFF", width=62, height=24, radius=8, font_size=8,
+            border_idle="#4DA6FF", text_color="#FFFFFF", width=56, height=24, radius=8, font_size=7,
         )
-        b_upd.pack(side="right", padx=(8, 0))
+        b_upd.pack(side="right", padx=(4, 0))
         self.tip.attach(b_upd, "Checks GitHub for the latest SongzaALTS release, updates safely, and relaunches without losing settings or headless windows.")
+
+        b_lnk = GlassMiniButton(
+            up_card, "★ Icon",
+            lambda: self._run_action("Creating Desktop shortcut…", create_desktop_shortcut),
+            parent_bg=self.GLASS, fill_idle="#252B3B", fill_hover="#333C54",
+            border_idle="#3C4660", text_color=self.IOS_SKY, width=48, height=24, radius=8, font_size=7,
+        )
+        b_lnk.pack(side="right", padx=(4, 0))
+        self.tip.attach(b_lnk, "Creates a SongzaALTS shortcut icon on your Desktop.")
 
         def bind_wheel_all(w: tk.Widget) -> None:
             if w is hl_list_canvas:
@@ -3237,6 +3269,8 @@ class SongzaAltsApp:
             self._headless_hwnds.discard(hwnd)
             if manual:
                 self._headless_manual_shown.add(hwnd)
+                # Unpin from micro-grid layout guard so manually viewing a single client never snaps/shrinks it back
+                self._last_tile_layout.pop(hwnd, None)
             else:
                 self._headless_manual_shown.discard(hwnd)
             if pid:
@@ -3244,16 +3278,26 @@ class SongzaAltsApp:
                 if self.custom_cpu_cap is None:
                     _set_process_headless_perf(pid, enable=False, trim_ram=False)
             saved = self._headless_saved_rects.pop(hwnd, None) or self._last_tile_layout.get(hwnd)
+            # If user manually views a single client that was saved at a tiny micro-grid size, open it at a comfortable viewable size
+            if manual and (not saved or saved[2] < 480 or saved[3] < 360):
+                sw = u32.GetSystemMetrics(0) or 1920
+                sh = u32.GetSystemMetrics(1) or 1080
+                vw, vh = min(900, max(640, sw // 2)), min(640, max(460, int(sh * 0.58)))
+                vx, vy = max(40, (sw - vw) // 2), max(40, (sh - vh) // 2)
+                saved = (vx, vy, vw, vh)
             if saved:
                 sx, sy, cw, ch = saved
-                _set_window_normal_rect(hwnd, sx, sy, cw, ch)
-            if u32.IsIconic(hwnd):
-                u32.ShowWindow(hwnd, 9)  # SW_RESTORE
-            else:
-                u32.ShowWindow(hwnd, 5)  # SW_SHOW
+                _set_window_normal_rect(hwnd, sx, sy, cw, ch, preserve_show=False)
+            u32.ShowWindow(hwnd, 9)  # SW_RESTORE (ensures un-minimized + visible!)
             if saved:
                 sx, sy, cw, ch = saved
                 u32.SetWindowPos(hwnd, 0, sx, sy, cw, ch, 0x0004 | 0x0010 | 0x0400)
+            if manual:
+                try:
+                    u32.BringWindowToTop(hwnd)
+                    u32.SetForegroundWindow(hwnd)
+                except Exception:
+                    pass
             return True
 
     def _sync_headless_toggles_ui(self) -> None:
@@ -3388,6 +3432,16 @@ class SongzaAltsApp:
                         is_vis = bool(u32.IsWindowVisible(hwnd))
                         if self.headless_enabled and hwnd != self._pulsing_hwnd and hwnd not in self._headless_manual_shown:
                             if is_vis:
+                                # If user (or RoALT) manually unhid an already-headless window to inspect it, RESPECT IT!
+                                if hwnd in self._headless_hwnds:
+                                    self._headless_hwnds.discard(hwnd)
+                                    self._headless_manual_shown.add(hwnd)
+                                    self._last_tile_layout.pop(hwnd, None)
+                                    if pid:
+                                        self._headless_limiter.set_cap(pid, None)
+                                        if self.custom_cpu_cap is None:
+                                            _set_process_headless_perf(pid, enable=False, trim_ram=False)
+                                    continue
                                 # Give brand-new Roblox windows an 8s initial load grace so D3D/game join never stalls
                                 if (now_m - first_ts) >= 8.0:
                                     to_hide_batch.append((hwnd, pid))
@@ -4647,14 +4701,16 @@ class SongzaAltsApp:
                 if not active:
                     return 0
 
-                # Wait ONCE for the entire batch of 10 windows to wake their render/input pump simultaneously
-                time.sleep(0.20)
+                # Wait ONCE (350ms) so minimized/<2 FPS headless clients wake out of sleep and tick real frames!
+                time.sleep(0.35)
 
+                # For woken headless windows, enforce >=450ms key hold regardless of custom_fps so multiple frames register input!
+                hl_hold = max(sil_hold, 0.45)
                 ok_map = {h: True for h, *_ in active}
                 for wave in range(2):
                     if self._keepalive_stop_evt.is_set():
                         break
-                    hold = sil_hold if wave == 0 else min(0.20, sil_hold)
+                    hold = hl_hold if wave == 0 else min(0.25, hl_hold)
                     for hwnd, _p, _wh, _or, cx, cy in active:
                         ok_map[hwnd] = bool(post(hwnd, WM_MOUSEMOVE, 0, (cy << 16) | ((cx + wave) & 0xFFFF))) and ok_map[hwnd]
                         ok_map[hwnd] = bool(post(hwnd, WM_MOUSEMOVE, 0, (cy << 16) | ((cx + 2 + wave) & 0xFFFF))) and ok_map[hwnd]
@@ -4732,13 +4788,15 @@ class SongzaAltsApp:
                         lifted_perf = True
                     u32.ShowWindow(hwnd, 9 if u32.IsIconic(hwnd) else 5)
                     u32.PostMessageW(hwnd, 0x0000, 0, 0)  # WM_NULL pump nudge
-                    time.sleep(0.12)
-                if not self._force_focus_hwnd(hwnd, timeout_s=focus_to, allow_slow=was_hidden):
+                    time.sleep(0.32)  # Extra wake grace so <2 FPS sleeping headless clients resume ticking frames
+                if not self._force_focus_hwnd(hwnd, timeout_s=max(focus_to, 0.30 if was_hidden else focus_to), allow_slow=was_hidden):
                     return False
-                time.sleep(0.03)
-                ok1 = self._send_os_f13_tap(hold_s=f13_hold)
                 time.sleep(0.04)
-                ok2 = self._send_os_f13_tap(hold_s=confirm_hold)
+                eff_hold1 = max(f13_hold, 0.45) if was_hidden else f13_hold
+                eff_hold2 = max(confirm_hold, 0.18) if was_hidden else confirm_hold
+                ok1 = self._send_os_f13_tap(hold_s=eff_hold1)
+                time.sleep(0.05)
+                ok2 = self._send_os_f13_tap(hold_s=eff_hold2)
                 if ok1 and ok2:
                     self._headless_last_wake_ts[hwnd] = time.monotonic()
                 return ok1 and ok2
