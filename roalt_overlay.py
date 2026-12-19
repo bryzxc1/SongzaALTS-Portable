@@ -3351,6 +3351,42 @@ class SongzaAltsApp:
         self._schedule_staggered_ram_trim([p for _h, p in valid], initial_delay=1.6)
         return len(valid)
 
+    def _batch_show_headless(self, items: list[tuple[int, int]], manual: bool = False, will_tile: bool = True) -> int:
+        """Instant parallel show: lifts CPU caps on all PIDs first, then calls non-blocking ShowWindowAsync across all windows."""
+        u32 = ctypes.windll.user32
+        if not items:
+            return 0
+        valid: list[tuple[int, int]] = []
+        with self._headless_pulse_lock:
+            # Phase 1: Lift all Job Object CPU caps & EcoQoS first so every Roblox process wakes in parallel!
+            for hwnd, pid in items:
+                if not u32.IsWindow(hwnd):
+                    continue
+                self._headless_hwnds.discard(hwnd)
+                if manual:
+                    self._headless_manual_shown.add(hwnd)
+                else:
+                    self._headless_manual_shown.discard(hwnd)
+                if pid:
+                    self._headless_limiter.set_cap(pid, None)
+                    if self.custom_cpu_cap is None:
+                        _set_process_headless_perf(pid, enable=False, trim_ram=False)
+                valid.append((hwnd, pid))
+
+            if not valid:
+                return 0
+
+            # Phase 2: Fire non-blocking ShowWindowAsync to all windows simultaneously (~5ms for 70 clients!)
+            for hwnd, _pid in valid:
+                saved = self._headless_saved_rects.pop(hwnd, None)
+                if not will_tile and saved:
+                    _set_window_normal_rect(hwnd, saved[0], saved[1], saved[2], saved[3], preserve_show=False)
+                u32.ShowWindowAsync(hwnd, 9 if u32.IsIconic(hwnd) else 5)
+                if not will_tile and saved:
+                    sx, sy, cw, ch = saved
+                    u32.SetWindowPos(hwnd, 0, sx, sy, cw, ch, 0x0004 | 0x0010 | 0x0400 | 0x4000)
+        return len(valid)
+
     def _set_hwnd_headless(self, hwnd: int, pid: int, hide: bool, manual: bool = False) -> bool:
         """Hide/show a single Roblox window cleanly with zero CPU spike + Win11 Efficiency Mode & Job CPU cap."""
         u32 = ctypes.windll.user32
@@ -3416,14 +3452,13 @@ class SongzaAltsApp:
             self._headless_wake_evt.set()
             return f"Headless ON ({count}/{len(wins)} • {self._headless_mode_tag()})"
         else:
-            count = 0
             self._headless_manual_shown.clear()
-            for hwnd, pid, _title in wins:
-                if hwnd in self._headless_hwnds or not ctypes.windll.user32.IsWindowVisible(hwnd):
-                    if self._set_hwnd_headless(hwnd, pid, hide=False, manual=False):
-                        count += 1
+            u32 = ctypes.windll.user32
+            to_show = [(h, p) for h, p, _t in wins if h in self._headless_hwnds or not u32.IsWindowVisible(h)]
+            count = self._batch_show_headless(to_show, manual=False, will_tile=True)
             self._headless_wake_evt.set()
             if count > 0:
+                time.sleep(0.15)
                 try:
                     self._act_tile(True)
                 except Exception:
@@ -3442,12 +3477,10 @@ class SongzaAltsApp:
 
     def _act_headless_show_all(self) -> str:
         wins = self._collect_roblox_windows_detailed()
-        shown = 0
-        for hwnd, pid, _title in wins:
-            if self._set_hwnd_headless(hwnd, pid, hide=False, manual=self.headless_enabled):
-                shown += 1
+        shown = self._batch_show_headless([(h, p) for h, p, _t in wins], manual=self.headless_enabled, will_tile=True)
         self._headless_wake_evt.set()
         if shown > 0:
+            time.sleep(0.15)
             try:
                 self._act_tile(True)
             except Exception:
@@ -4006,7 +4039,7 @@ class SongzaAltsApp:
             win_w = vis_w + bl + br
             win_h = vis_h + bt + bb
 
-            flags_resize = 0x0004 | 0x0010 | 0x0400  # NOZORDER | NOACTIVATE | NOSENDCHANGING
+            flags_resize = 0x0004 | 0x0010 | 0x0400 | 0x4000  # NOZORDER | NOACTIVATE | NOSENDCHANGING | ASYNCWINDOWPOS
             new_layout: dict[int, tuple[int, int, int, int]] = {}
             target_slots: list[tuple[int, int, int]] = []
             for idx, (hwnd, _title) in enumerate(valid_wins):
@@ -4014,7 +4047,7 @@ class SongzaAltsApp:
                 sx = wa.left + c * (vis_w + gap_x) - bl
                 sy = wa.top + r * (vis_h + gap_y) - bt
                 if u32.IsZoomed(hwnd) or u32.IsIconic(hwnd):
-                    u32.ShowWindow(hwnd, 9)
+                    u32.ShowWindowAsync(hwnd, 9)
                 target_slots.append((hwnd, sx, sy))
                 new_layout[hwnd] = (sx, sy, win_w, win_h)
 
