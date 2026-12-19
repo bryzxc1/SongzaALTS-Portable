@@ -3980,25 +3980,44 @@ class SongzaAltsApp:
         return f"{'Micro-tiled' if micro else 'Team-tiled'} {len(valid_wins)} (by Team)"
 
     def _tile_layout_guard_loop(self) -> None:
-        """Keep Micro Grid (8/row) responsive when clients join/leave and stop RoALT from reverting window widths."""
+        """Keep Micro Grid (8/row) responsive when clients join/leave and stop RoALT from reverting window widths.
+        Never shrinks or un-maximizes a window the user put into fullscreen/maximized mode."""
         try:
             u32 = ctypes.windll.user32
             # Never interfere while left mouse button is held (user dragging/resizing)
             if not (u32.GetAsyncKeyState(0x01) & 0x8000):
-                # Auto-reflow responsive 8/row Micro Grid whenever visible Roblox windows change!
+                class RECT(ctypes.Structure):
+                    _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long), ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+                sw = u32.GetSystemMetrics(0) or 1920
+                sh = u32.GetSystemMetrics(1) or 1080
+
+                def _is_full_or_max(h: int) -> bool:
+                    if u32.IsZoomed(h):
+                        return True
+                    r = RECT()
+                    if u32.GetWindowRect(h, ctypes.byref(r)):
+                        return (r.right - r.left) >= int(sw * 0.88) and (r.bottom - r.top) >= int(sh * 0.88)
+                    return False
+
+                # Auto-reflow responsive 8/row Micro Grid ONLY when no client is maximized/fullscreen!
                 if self._micro_grid_active and not self.headless_enabled and not self._busy:
-                    vis_hwnds = {
+                    all_vis = [
                         h for h, _t in self._collect_roblox_windows()
-                        if u32.IsWindowVisible(h) and not u32.IsIconic(h) and not u32.IsZoomed(h)
+                        if u32.IsWindowVisible(h) and not u32.IsIconic(h)
                         and h not in self._headless_hwnds and h != self._pulsing_hwnd
-                    }
-                    if vis_hwnds and vis_hwnds != set(self._last_tile_layout.keys()):
-                        threading.Thread(target=self._act_tile, args=(True,), daemon=True).start()
-                        return
+                    ]
+                    if any(_is_full_or_max(h) for h in all_vis):
+                        for h in all_vis:
+                            if _is_full_or_max(h):
+                                self._last_tile_layout.pop(h, None)
+                    else:
+                        vis_set = set(all_vis)
+                        if vis_set and vis_set != set(self._last_tile_layout.keys()):
+                            threading.Thread(target=self._act_tile, args=(True,), daemon=True).start()
+                            return
 
                 if self._last_tile_layout:
-                    class RECT(ctypes.Structure):
-                        _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long), ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
                     flags = 0x0004 | 0x0010 | 0x0400  # NOZORDER | NOACTIVATE | NOSENDCHANGING
                     for hwnd, (sx, sy, cw, ch) in list(self._last_tile_layout.items()):
                         if not u32.IsWindow(hwnd):
@@ -4007,10 +4026,12 @@ class SongzaAltsApp:
                         if (
                             not u32.IsWindowVisible(hwnd)
                             or u32.IsIconic(hwnd)
-                            or u32.IsZoomed(hwnd)
                             or hwnd in self._headless_hwnds
                             or hwnd == self._pulsing_hwnd
                         ):
+                            continue
+                        if _is_full_or_max(hwnd):
+                            self._last_tile_layout.pop(hwnd, None)
                             continue
                         rc = RECT()
                         if not u32.GetWindowRect(hwnd, ctypes.byref(rc)):
