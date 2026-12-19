@@ -5003,20 +5003,22 @@ class SongzaAltsApp:
         return f"Freeing RAM ({len(pids)} clients, staggered)"
 
     def _act_afk_mode(self) -> str:
-        # Respect user's exact Tuning CPU Cap % (supports 1-2% for ultra-low FPS farms!)
+        # Smooth optimization (NO Ultra hard OS Job freeze!) — saves CPU & RAM while keeping visible alts responsive
         if self.custom_cpu_cap is not None:
-            cap = max(1, min(100, int(self.custom_cpu_cap)))
+            cap = max(5, min(100, int(self.custom_cpu_cap)))
         else:
-            cap = 2 if (0 < self.custom_fps <= 5) else 4
+            cap = 6
             self.custom_cpu_cap = cap
             self.root.after(0, lambda c=cap: self.cpu_var.set(str(c)))
 
-        # Apply OS hard CPU cap FIRST before touching windows/RoALT so clients never spike to 100%
         wins = self._collect_roblox_windows_detailed()
-        for _h, p, _t in wins:
-            if p:
-                self._headless_limiter.set_cap(p, cap)
-                _set_process_headless_perf(p, enable=True, trim_ram=False)
+        # Only lift hard Job cap on visible windows; keep Efficiency Mode ON to lower CPU smoothly without freezing
+        for h, p, _t in wins:
+            if not p:
+                continue
+            if h not in self._headless_hwnds:
+                self._headless_limiter.set_cap(p, None)
+            _set_process_headless_perf(p, enable=True, trim_ram=False)
 
         insts = self._get_ingame_instances()
         ok = 0
@@ -5035,7 +5037,6 @@ class SongzaAltsApp:
         if self.headless_enabled:
             self._act_headless_hide_all()
         else:
-            self._win32_roblox_windows("restore")
             try:
                 self._act_tile(True)
             except Exception:
@@ -5044,14 +5045,13 @@ class SongzaAltsApp:
 
         self.anti_afk_enabled = True
         self._save_settings()
-        # Schedule first Anti-AFK pulse cleanly (45s) instead of waking all minimized clients immediately!
         self._next_keepalive_ts = time.monotonic() + 45.0
         total_w = len(wins)
         self.root.after(0, lambda: (
             self.afk_toggle.set_state(True),
             self.afk_sub.configure(text=f"Active • {total_w} clients • Next pulse 45s", fg=self.IOS_GREEN),
         ))
-        return f"AFK Farm ON ({cap}% CPU • {total_w} clients)"
+        return f"AFK Optimized ({cap}% + Eco • {total_w} clients)"
 
     def _act_toggle_afk(self) -> str:
         target = not self.anti_afk_enabled
