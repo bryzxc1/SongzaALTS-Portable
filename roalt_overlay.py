@@ -685,6 +685,80 @@ class RoAltMcpClient:
 
 # ==================== GLASS UI COMPONENTS ====================
 
+class SlimScrollbar(tk.Canvas):
+    """Sleek 7px dark rounded pill scrollbar for Tkinter Canvas / Text widgets."""
+
+    def __init__(self, parent: tk.Widget, command: Callable, bg_color: str = "#0F1219", width: int = 7) -> None:
+        super().__init__(parent, width=width, bg=bg_color, highlightthickness=0, bd=0, cursor="hand2")
+        self._command = command
+        self._first = 0.0
+        self._last = 1.0
+        self._hover = False
+        self._dragging = False
+        self._drag_offset = 0.0
+        self.bind("<Configure>", lambda _e: self._draw())
+        self.bind("<Enter>", lambda _e: (setattr(self, "_hover", True), self._draw()))
+        self.bind("<Leave>", lambda _e: (setattr(self, "_hover", False), self._draw()))
+        self.bind("<ButtonPress-1>", self._on_press)
+        self.bind("<B1-Motion>", self._on_drag)
+        self.bind("<ButtonRelease-1>", lambda _e: (setattr(self, "_dragging", False), self._draw()))
+
+    def set(self, first: Any, last: Any) -> None:
+        try:
+            self._first = max(0.0, min(1.0, float(first)))
+            self._last = max(0.0, min(1.0, float(last)))
+        except Exception:
+            self._first, self._last = 0.0, 1.0
+        self._draw()
+
+    def _on_press(self, e) -> None:
+        if self._last - self._first >= 0.999:
+            return
+        h = max(1, self.winfo_height())
+        y1 = self._first * h
+        y2 = max(y1 + 18, self._last * h)
+        if y1 <= e.y <= y2:
+            self._dragging = True
+            self._drag_offset = e.y - y1
+        else:
+            frac = max(0.0, min(1.0, (e.y - (y2 - y1) / 2) / h))
+            self._command("moveto", frac)
+        self._draw()
+
+    def _on_drag(self, e) -> None:
+        if not self._dragging:
+            return
+        h = max(1, self.winfo_height())
+        frac = max(0.0, min(1.0, (e.y - self._drag_offset) / h))
+        self._command("moveto", frac)
+
+    def _draw(self) -> None:
+        self.delete("all")
+        if self._last - self._first >= 0.999:
+            return
+        w = max(5, self.winfo_width() if self.winfo_width() > 1 else 7)
+        h = max(24, self.winfo_height() if self.winfo_height() > 1 else 80)
+        draw_rounded_rect(self, 1, 2, w - 1, h - 2, 3, fill="#161B26", outline="")
+        y1 = 2 + self._first * (h - 4)
+        y2 = max(y1 + 20, 2 + self._last * (h - 4))
+        y2 = min(h - 2, y2)
+        col = "#38BDF8" if (self._hover or self._dragging) else "#38435C"
+        draw_rounded_rect(self, 1, y1, w - 1, y2, 3, fill=col, outline="")
+
+
+def bind_mousewheel_tree(widget: tk.Widget, handler: Callable, skip: Optional[set[tk.Widget]] = None) -> None:
+    """Recursively bind <MouseWheel> across a widget subtree so hovering child labels/buttons/checkboxes never blocks scrolling."""
+    if skip and widget in skip:
+        return
+    widget.bind("<MouseWheel>", handler, add="+")
+    for ch in widget.winfo_children():
+        bind_mousewheel_tree(ch, handler, skip=skip)
+
+
+def natural_sort_key(text: str) -> list[Any]:
+    return [int(tok) if tok.isdigit() else tok.lower() for tok in re.split(r"(\d+)", str(text or ""))]
+
+
 class GlassToggle(tk.Canvas):
     def __init__(
         self, parent: tk.Widget, initial: bool = True,
@@ -749,14 +823,24 @@ class GlassMiniButton(tk.Canvas):
         self._repeat_id: Optional[str] = None
         self._hover = False
         self._pressed = False
+        self._t = 0.0
+        self._target = 0.0
+        self._anim = False
         self.bind("<Configure>", lambda _e: self._draw())
-        self.bind("<Enter>", lambda _e: (setattr(self, "_hover", True), self._draw()))
+        self.bind("<Enter>", lambda _e: (setattr(self, "_hover", True), self._set_target(1.0)))
         self.bind("<Leave>", self._on_leave)
         self.bind("<ButtonPress-1>", self._on_press)
         self.bind("<ButtonRelease-1>", self._on_release)
         self._draw()
 
-    def set_text(self, text: str, fill_idle: Optional[str] = None, fill_hover: Optional[str] = None, border_idle: Optional[str] = None) -> None:
+    def set_text(
+        self,
+        text: str,
+        fill_idle: Optional[str] = None,
+        fill_hover: Optional[str] = None,
+        border_idle: Optional[str] = None,
+        text_color: Optional[str] = None,
+    ) -> None:
         self._text = text
         if fill_idle:
             self._fill_idle = fill_idle
@@ -764,7 +848,26 @@ class GlassMiniButton(tk.Canvas):
             self._fill_hover = fill_hover
         if border_idle:
             self._border_idle = border_idle
+        if text_color:
+            self._text_color = text_color
         self._draw()
+
+    def _set_target(self, val: float) -> None:
+        self._target = val
+        if not self._anim:
+            self._anim = True
+            self._step()
+
+    def _step(self) -> None:
+        diff = self._target - self._t
+        if abs(diff) < 0.06:
+            self._t = self._target
+            self._draw()
+            self._anim = False
+            return
+        self._t += diff * 0.38
+        self._draw()
+        self.after(16, self._step)
 
     def _cancel_repeat(self) -> None:
         if self._repeat_id is not None:
@@ -779,7 +882,7 @@ class GlassMiniButton(tk.Canvas):
         if self._repeat:
             self._pressed = False
             self._cancel_repeat()
-        self._draw()
+        self._set_target(0.0)
 
     def _on_press(self, _e) -> None:
         self._pressed = True
@@ -811,8 +914,10 @@ class GlassMiniButton(tk.Canvas):
         w = max(22, self.winfo_width() if self.winfo_width() > 1 else int(self["width"]))
         h = max(18, self.winfo_height() if self.winfo_height() > 1 else int(self["height"]))
         pad = 2 if self._pressed else 1
-        fill = self._fill_hover if (self._hover or self._pressed) else self._fill_idle
-        draw_rounded_rect(self, pad, pad, w - pad, h - pad, self._radius, fill=fill, outline=self._border_idle, width=1)
+        t = 1.0 if self._pressed else self._t
+        fill = lerp_color(self._fill_idle, self._fill_hover, t)
+        bd = lerp_color(self._border_idle, "#7DD3FC", 0.35 * t)
+        draw_rounded_rect(self, pad, pad, w - pad, h - pad, self._radius, fill=fill, outline=bd, width=1)
         self.create_text(w / 2, h / 2, text=self._text, fill=self._text_color, font=("Segoe UI Semibold", self._font_size), anchor="center")
 
 
@@ -835,10 +940,10 @@ class GlassStatPill(tk.Canvas):
         self.delete("all")
         w = max(60, self.winfo_width() if self.winfo_width() > 1 else 84)
         h = max(38, self.winfo_height() if self.winfo_height() > 1 else 44)
-        draw_rounded_rect(self, 1, 1, w - 1, h - 1, 12, fill="#1C202B", outline="#2F3547", width=1)
-        self.create_line(12, 2, w - 12, 2, fill="#3D455C", width=1)
-        self.create_text(10, 13, text=self._label, fill="#8D96AE", font=("Segoe UI Semibold", 7), anchor="w")
-        self.create_text(10, 29, text=self._val, fill=self._val_color, font=("Segoe UI Semibold", 10), anchor="w")
+        draw_rounded_rect(self, 1, 1, w - 1, h - 1, 11, fill="#171C26", outline="#283142", width=1)
+        self.create_line(10, 2, w - 10, 2, fill="#334059", width=1)
+        self.create_text(10, 13, text=self._label, fill="#94A3B8", font=("Segoe UI Semibold", 7), anchor="w")
+        self.create_text(10, 29, text=self._val, fill=self._val_color, font=("Segoe UI Bold", 10), anchor="w")
 
 
 class GlassSegmentedControl(tk.Canvas):
@@ -885,14 +990,13 @@ class GlassSegmentedControl(tk.Canvas):
         h = max(28, self.winfo_height() if self.winfo_height() > 1 else 32)
         n = len(self._tabs)
         seg_w = (w - 6) / n
-        draw_rounded_rect(self, 1, 1, w - 1, h - 1, 11, fill="#1A1E29", outline="#2F364A", width=1)
+        draw_rounded_rect(self, 1, 1, w - 1, h - 1, 11, fill="#151923", outline="#283142", width=1)
         px1 = 3 + self._pos * seg_w
         px2 = px1 + seg_w
-        draw_rounded_rect(self, px1, 3, px2, h - 3, 9, fill="#2C3448", outline="#4C5875", width=1)
-        self.create_line(px1 + 8, 4, px2 - 8, 4, fill="#6A789B", width=1)
+        draw_rounded_rect(self, px1, 3, px2, h - 3, 9, fill="#243047", outline="#3B82F6", width=1)
         for i, title in enumerate(self._tabs):
             cx = 3 + (i + 0.5) * seg_w
-            fg = "#FFFFFF" if i == self._index else "#8E97AF"
+            fg = "#F8FAFC" if i == self._index else "#94A3B8"
             self.create_text(cx, h / 2, text=title, fill=fg, font=("Segoe UI Semibold", 8), anchor="center")
 
 
@@ -949,16 +1053,15 @@ class GlassTileButton(tk.Canvas):
         w = max(48, self.winfo_width() if self.winfo_width() > 1 else int(self["width"]))
         h = max(36, self.winfo_height() if self.winfo_height() > 1 else int(self["height"]))
         pad = 2 if self._pressed else 1
-        fill = "#343C52" if self._pressed else lerp_color("#1C202B", "#272D3D", self._t)
-        border = lerp_color("#2F3547", "#566280", self._t)
-        draw_rounded_rect(self, pad, pad, w - pad, h - pad, 14, fill=fill, outline=border, width=1)
-        self.create_line(14, pad + 1, w - 14, pad + 1, fill=lerp_color("#3C445B", "#6A7696", self._t), width=1)
+        fill = "#28334A" if self._pressed else lerp_color("#171C26", "#202838", self._t)
+        border = lerp_color("#283142", "#4B6085", self._t)
+        draw_rounded_rect(self, pad, pad, w - pad, h - pad, 12, fill=fill, outline=border, width=1)
         cy = h / 2
-        badge_bg = lerp_color("#282F40", self._badge_tint, 0.28 + 0.34 * self._t)
-        self.create_oval(9, cy - 12, 33, cy + 12, fill=badge_bg, outline="")
-        self.create_text(21, cy, text=self._icon, fill=self._accent, font=("Segoe UI Symbol", 11))
-        self.create_text(40, cy - 8, text=self._title, fill="#F5F7FF", font=("Segoe UI Semibold", 9), anchor="w")
-        self.create_text(40, cy + 8, text=self._sub, fill="#909AB2", font=("Segoe UI", 8), anchor="w")
+        badge_bg = lerp_color("#202737", self._badge_tint, 0.25 + 0.35 * self._t)
+        self.create_oval(10, cy - 12, 34, cy + 12, fill=badge_bg, outline="")
+        self.create_text(22, cy, text=self._icon, fill=self._accent, font=("Segoe UI Symbol", 11))
+        self.create_text(41, cy - 8, text=self._title, fill="#F8FAFC", font=("Segoe UI Semibold", 9), anchor="w")
+        self.create_text(41, cy + 8, text=self._sub, fill="#94A3B8", font=("Segoe UI", 8), anchor="w")
 
 
 class GlassPillAction(tk.Canvas):
@@ -1137,7 +1240,7 @@ class GlassTooltip:
         self.hide()
         x = event.x_root + 12
         y = event.y_root + 16
-        self._after_id = self.root.after(350, lambda: self._show(text, x, y))
+        self._after_id = self.root.after(280, lambda: self._show(text, x, y))
 
     def _show(self, text: str, x: int, y: int) -> None:
         self._after_id = None
@@ -1145,11 +1248,11 @@ class GlassTooltip:
             tw = tk.Toplevel(self.root)
             tw.overrideredirect(True)
             tw.attributes("-topmost", True)
-            tw.attributes("-alpha", 0.96)
-            tw.configure(bg="#495470")
-            box = tk.Frame(tw, bg="#191D29", padx=9, pady=6)
+            tw.attributes("-alpha", 0.97)
+            tw.configure(bg="#3B4966")
+            box = tk.Frame(tw, bg="#141923", padx=10, pady=7)
             box.pack(fill="both", expand=True, padx=1, pady=1)
-            tk.Label(box, text=text, fg="#E8EEFF", bg="#191D29", font=("Segoe UI", 8), justify="left", wraplength=220).pack()
+            tk.Label(box, text=text, fg="#F1F5F9", bg="#141923", font=("Segoe UI", 8), justify="left", wraplength=245).pack()
             tw.update_idletasks()
             w, h = tw.winfo_reqwidth(), tw.winfo_reqheight()
             sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
@@ -1270,21 +1373,21 @@ class HotkeyRecorderBox(tk.Entry):
 # ==================== MAIN APPLICATION ====================
 
 class SongzaAltsApp:
-    OUTER_BORDER = "#464F66"
-    BG = "#13151C"
-    GLASS = "#1C202B"
-    GLASS_BORDER = "#2F3547"
-    TEXT = "#F5F7FF"
-    MUTED = "#8E97AF"
-    IOS_BLUE = "#0A84FF"
-    IOS_SKY = "#64D2FF"
-    IOS_GREEN = "#30D158"
-    IOS_AMBER = "#FFD60A"
-    IOS_ROSE = "#FF453A"
+    OUTER_BORDER = "#3A465E"
+    BG = "#0F1219"
+    GLASS = "#171C26"
+    GLASS_BORDER = "#273042"
+    TEXT = "#F8FAFC"
+    MUTED = "#94A3B8"
+    IOS_BLUE = "#2563EB"
+    IOS_SKY = "#38BDF8"
+    IOS_GREEN = "#22C55E"
+    IOS_AMBER = "#F59E0B"
+    IOS_ROSE = "#EF4444"
 
-    MIN_W = 268
-    MAX_W = 460
-    DEFAULT_W = 304
+    MIN_W = 312
+    MAX_W = 480
+    DEFAULT_W = 338
 
     def __init__(self) -> None:
         self.mcp = RoAltMcpClient()
@@ -1548,7 +1651,7 @@ class SongzaAltsApp:
         self._build_tuning_tab(self.page_tuning)
         self._build_logs_tab(self.page_logs)
         self.page_controls.pack(fill="both", expand=True)
-        self._log("SongzaALTS v9 Auto-Heal & SingleInstanceFix ready.", "ok")
+        self._log("SongzaALTS ready — Headless, Anti-AFK & Auto-Heal active.", "ok")
 
         # 4. Bottom Row: Rounded Status Toast + Resize Handle (◢)
         bottom_row = tk.Frame(self.body, bg=self.BG)
@@ -1583,24 +1686,24 @@ class SongzaAltsApp:
         grid.columnconfigure(1, weight=1, uniform="btn")
 
         tiles = [
-            (0, 0, "⊞", "Tile Grid", "Group by Team", "#F5F7FF", self.IOS_BLUE,
-             "Arranges all Roblox windows in a clean grid grouped by Team (1–4 Team 1, 5–8 Team 2).",
-             lambda: self._run_action("Team-tiling…", self._act_tile, False)),
-            (0, 1, "▦", "Micro Grid", "8/row • 2px gap", "#F5F7FF", self.IOS_BLUE,
-             "Responsive 8-per-row grid with a tight 2px gap, grouped by Team (auto-resizes as clients join/leave).",
-             lambda: self._run_action("Micro team-tiling (8/row)…", self._act_tile, True)),
-            (1, 0, "▁", "Hide All", "Minimize all", "#F5F7FF", "#64748B",
-             "Minimizes every Roblox window (note: for long AFK, keep windows open in Micro Grid so Anti-AFK stays 100% awake).",
-             lambda: self._run_action("Hiding all windows…", self._act_window, "minimize")),
-            (1, 1, "▢", "Show All", "Restore all", "#F5F7FF", self.IOS_BLUE,
-             "Restores and brings all hidden or minimized Roblox windows back onto your screen.",
-             lambda: self._run_action("Showing all windows…", self._act_window, "restore")),
-            (2, 0, "❄", "Limit CPU", "Save processor", "#64D2FF", self.IOS_BLUE,
-             "Applies your Tuning CPU Cap % + Eco mode to all in-game clients immediately.",
-             lambda: self._run_action("Limiting CPU…", self._act_trim_cpu)),
-            (2, 1, "⚡", "Free RAM", "Clear memory", "#30D158", self.IOS_GREEN,
-             "Trims unused RAM from every running Roblox client right away.",
-             lambda: self._run_action("Freeing RAM…", self._act_trim_all)),
+            (0, 0, "⊞", "Tile Grid", "Auto grid by team", "#F8FAFC", self.IOS_BLUE,
+             "Shows and arranges all Roblox windows into a balanced grid grouped by Team.",
+             lambda: self._run_action("Arranging grid…", self._act_tile, False)),
+            (0, 1, "▦", "Micro Grid", "8 per row • Compact", "#F8FAFC", self.IOS_BLUE,
+             "Shows and packs 8 Roblox windows per row grouped by Team (auto-adjusts as clients join/leave).",
+             lambda: self._run_action("Arranging 8/row grid…", self._act_tile, True)),
+            (1, 0, "▁", "Hide All", "Headless ON • Save PC", "#38BDF8", self.IOS_BLUE,
+             "Hides all Roblox windows off screen & taskbar (Headless ON) to save CPU/RAM while Anti-AFK keeps running.",
+             lambda: self._run_action("Hiding all clients…", self._act_window, "minimize")),
+            (1, 1, "▢", "Show All", "Show & align 8/row", "#F8FAFC", self.IOS_BLUE,
+             "Turns Headless OFF, brings back all Roblox windows, and aligns them neatly into 8 per row.",
+             lambda: self._run_action("Showing all clients…", self._act_window, "restore")),
+            (2, 0, "❄", "Limit CPU", "Apply CPU cap now", "#38BDF8", self.IOS_BLUE,
+             "Applies your Tuning CPU Cap % + Efficiency Mode to all running clients right now.",
+             lambda: self._run_action("Applying CPU limit…", self._act_trim_cpu)),
+            (2, 1, "⚡", "Free RAM", "Clean memory now", "#22C55E", self.IOS_GREEN,
+             "Frees unused RAM from every running Roblox client immediately.",
+             lambda: self._run_action("Cleaning RAM…", self._act_trim_all)),
         ]
         for r, c, icon, title, sub, acc, tint, tip_txt, fn in tiles:
             b = GlassTileButton(
@@ -1611,13 +1714,13 @@ class SongzaAltsApp:
             self.tip.attach(b, tip_txt)
 
         afk_pill = GlassPillAction(
-            parent, icon="☾", title="AFK Farm Mode", right_tag="8/row • Auto Cap • 2x F13",
-            command=lambda: self._run_action("Applying No-Sleep AFK Mode…", self._act_afk_mode),
-            parent_bg=self.BG, fill_idle="#1A2840", fill_hover="#233759",
-            border_idle="#365585", border_hover=self.IOS_SKY, accent=self.IOS_SKY, height=38,
+            parent, icon="☾", title="AFK Farm Mode", right_tag="One-Click AFK Setup",
+            command=lambda: self._run_action("Starting AFK Farm Mode…", self._act_afk_mode),
+            parent_bg=self.BG, fill_idle="#16243B", fill_hover="#1E3252",
+            border_idle="#2D4A77", border_hover=self.IOS_SKY, accent=self.IOS_SKY, height=38,
         )
         afk_pill.pack(fill="x", pady=(6, 4))
-        self.tip.attach(afk_pill, "Best zero-kick AFK combo: 8-per-row Micro Grid (or Headless if ON), applies Tuning CPU Cap %, Free RAM, and FPS-adaptive 2x F13 Anti-AFK.")
+        self.tip.attach(afk_pill, "One-click AFK setup: applies CPU Cap + Free RAM + turns ON Anti-AFK + aligns 8/row (or keeps clients hidden if Headless is ON).")
 
         util_row = tk.Frame(parent, bg=self.BG)
         util_row.pack(fill="x", pady=(1, 6))
@@ -1626,27 +1729,27 @@ class SongzaAltsApp:
 
         b_retry = GlassPillAction(
             util_row, "↻", "Retry", "",
-            lambda: self._run_action("Retrying drops…", self._act_play_again),
+            lambda: self._run_action("Retrying dropped clients…", self._act_play_again),
             parent_bg=self.BG, accent=self.TEXT, height=32,
         )
         b_retry.grid(row=0, column=0, sticky="nsew", padx=(0, 2))
-        self.tip.attach(b_retry, "Retry relaunching any accounts that crashed or disconnected.")
+        self.tip.attach(b_retry, "Relaunches any accounts in RoALT that disconnected or failed to join.")
 
         b_uncap = GlassPillAction(
             util_row, "↺", "Full CPU", "",
-            lambda: self._run_action("Removing CPU limit…", self._act_uncap_cpu),
+            lambda: self._run_action("Restoring full CPU…", self._act_uncap_cpu),
             parent_bg=self.BG, accent=self.IOS_SKY, height=32,
         )
         b_uncap.grid(row=0, column=1, sticky="nsew", padx=2)
-        self.tip.attach(b_uncap, "Turns OFF CPU cap & Eco mode right away for smooth manual playing.")
+        self.tip.attach(b_uncap, "Removes CPU limit immediately for smooth manual gameplay.")
 
         b_fix = GlassPillAction(
             util_row, "⚙", "Fix All", "",
-            lambda: self._run_action("Running Auto-Fix All…", self._act_autofix_all, False),
+            lambda: self._run_action("Repairing stuck clients…", self._act_autofix_all, False),
             parent_bg=self.BG, accent=self.IOS_AMBER, height=32,
         )
         b_fix.grid(row=0, column=2, sticky="nsew", padx=(2, 0))
-        self.tip.attach(b_fix, "Repairs stuck starting clients, disconnected/crashed windows, and 4s launch bug + tunes running clients (never re-opens accounts you closed).")
+        self.tip.attach(b_fix, "Closes stuck/crashed launches, repairs the 4-second Roblox crash bug, retries drops, and re-tunes running clients.")
 
         afk_wrap = tk.Frame(parent, bg=self.GLASS_BORDER, padx=1, pady=1)
         afk_wrap.pack(fill="x")
@@ -1655,10 +1758,10 @@ class SongzaAltsApp:
 
         afk_left = tk.Frame(afk_card, bg=self.GLASS)
         afk_left.pack(side="left", fill="x", expand=True)
-        tk.Label(afk_left, text="Anti-AFK Dual Guard", fg=self.TEXT, bg=self.GLASS, font=("Segoe UI Semibold", 9), anchor="w").pack(fill="x")
+        tk.Label(afk_left, text="Anti-AFK Guard", fg=self.TEXT, bg=self.GLASS, font=("Segoe UI Semibold", 9), anchor="w").pack(fill="x")
         self.afk_sub = tk.Label(
             afk_left,
-            text="RoALT + 4m 2x silent pulse" if self.anti_afk_enabled else "Paused on inGame clients",
+            text="Active • Keeps clients from 20m kick" if self.anti_afk_enabled else "Off • Idle kick protection paused",
             fg=self.IOS_GREEN if self.anti_afk_enabled else self.MUTED,
             bg=self.GLASS, font=("Segoe UI", 8), anchor="w",
         )
@@ -1666,20 +1769,20 @@ class SongzaAltsApp:
 
         self.afk_toggle = GlassToggle(
             afk_card, initial=self.anti_afk_enabled,
-            on_toggle=lambda: self._run_action("Updating Anti-AFK…", self._act_toggle_afk),
+            on_toggle=lambda: self._run_action("Toggling Anti-AFK…", self._act_toggle_afk),
             bg_color=self.GLASS, on_color=self.IOS_GREEN,
         )
         self.afk_toggle.pack(side="right", padx=(6, 0))
-        self.tip.attach(self.afk_toggle, "Dual-layer Anti-AFK (2x): auto-syncs RoALT native Anti-AFK + staggered 2x silent background pulse every 4 mins (zero focus steal).")
+        self.tip.attach(self.afk_toggle, "Prevents Roblox's 20-minute idle disconnect on all clients (works while visible AND while hidden in Headless).")
 
         b_pulse = GlassMiniButton(
-            afk_card, "Pulse",
-            lambda: self._run_action("Pulsing all Roblox windows…", self._act_pulse_now),
-            parent_bg=self.GLASS, fill_idle="#252C3D", fill_hover="#333E57",
-            border_idle="#3F4B66", text_color=self.IOS_SKY, width=42, height=22, radius=7, font_size=7,
+            afk_card, "Test",
+            lambda: self._run_action("Sending Anti-AFK pulse…", self._act_pulse_now),
+            parent_bg=self.GLASS, fill_idle="#222B3C", fill_hover="#2F3B52",
+            border_idle="#384763", text_color=self.IOS_SKY, width=42, height=22, radius=7, font_size=8,
         )
         b_pulse.pack(side="right", padx=(4, 0))
-        self.tip.attach(b_pulse, "Send a silent staggered Anti-AFK keep-alive pulse to all open Roblox windows right now (no focus steal).")
+        self.tip.attach(b_pulse, "Send an immediate Anti-AFK keep-alive tap to every running Roblox window right now.")
 
         hl_ctrl_wrap = tk.Frame(parent, bg=self.GLASS_BORDER, padx=1, pady=1)
         hl_ctrl_wrap.pack(fill="x", pady=(6, 0))
@@ -1688,10 +1791,10 @@ class SongzaAltsApp:
 
         hl_ctrl_left = tk.Frame(hl_ctrl_card, bg=self.GLASS)
         hl_ctrl_left.pack(side="left", fill="x", expand=True)
-        tk.Label(hl_ctrl_left, text="Headless Manager", fg=self.TEXT, bg=self.GLASS, font=("Segoe UI Semibold", 9), anchor="w").pack(fill="x")
+        tk.Label(hl_ctrl_left, text="Headless Mode", fg=self.TEXT, bg=self.GLASS, font=("Segoe UI Semibold", 9), anchor="w").pack(fill="x")
         self.headless_ctrl_sub = tk.Label(
             hl_ctrl_left,
-            text=f"Auto-scan {self.headless_scan_interval}s • Anti-AFK safe" if self.headless_enabled else "Off • 0 clients",
+            text=f"ON ({self._headless_mode_tag()}) • Auto-hiding" if self.headless_enabled else "OFF • Windows visible on screen",
             fg=self.IOS_SKY if self.headless_enabled else self.MUTED,
             bg=self.GLASS, font=("Segoe UI", 8), anchor="w",
         )
@@ -1699,20 +1802,20 @@ class SongzaAltsApp:
 
         self.headless_toggle_ctrl = GlassToggle(
             hl_ctrl_card, initial=self.headless_enabled,
-            on_toggle=lambda: self._run_action("Updating Headless Mode…", self._act_toggle_headless),
+            on_toggle=lambda: self._run_action("Toggling Headless Mode…", self._act_toggle_headless),
             bg_color=self.GLASS, on_color=self.IOS_SKY,
         )
         self.headless_toggle_ctrl.pack(side="right", padx=(6, 0))
-        self.tip.attach(self.headless_toggle_ctrl, "Auto-hides Roblox windows (SW_HIDE + EcoQoS + RAM trim) to save CPU/GPU/RAM while keeping Triple-Guard Anti-AFK 100% working.")
+        self.tip.attach(self.headless_toggle_ctrl, "Hides Roblox windows from screen & taskbar to save CPU/RAM. Anti-AFK continues working automatically.")
 
         b_hl_list = GlassMiniButton(
-            hl_ctrl_card, "List",
+            hl_ctrl_card, "Setup",
             lambda: self.seg_bar.set_index(2, trigger=True),
-            parent_bg=self.GLASS, fill_idle="#252C3D", fill_hover="#333E57",
-            border_idle="#3F4B66", text_color=self.IOS_SKY, width=36, height=22, radius=7, font_size=7,
+            parent_bg=self.GLASS, fill_idle="#222B3C", fill_hover="#2F3B52",
+            border_idle="#384763", text_color=self.IOS_SKY, width=44, height=22, radius=7, font_size=8,
         )
         b_hl_list.pack(side="right", padx=(4, 0))
-        self.tip.attach(b_hl_list, "Open Tuning → Headless Manager to adjust scan interval and toggle individual accounts (shown/hidden).")
+        self.tip.attach(b_hl_list, "Open Tuning → Headless Mode to switch Speed (Ultra/Fast/Turbo) or show/hide single accounts.")
 
     def _build_teams_tab(self, parent: tk.Frame) -> None:
         hdr = tk.Frame(parent, bg=self.BG)
@@ -1779,45 +1882,81 @@ class SongzaAltsApp:
         self.tip.attach(b_stop_all, "Press and hold for 1.4s to close every running Roblox window.")
 
     def _build_tuning_tab(self, parent: tk.Frame) -> None:
-        # Scrollable tuning container so FPS, CPU, Profiles, Custom Hotkeys, Badges & Auto-Start fit cleanly!
-        canvas = tk.Canvas(parent, bg=self.BG, height=342, highlightthickness=0)
-        canvas.pack(fill="both", expand=True)
+        # Scrollable Tuning container with sleek SlimScrollbar so nothing is ever cut off or hidden!
+        scroll_host = tk.Frame(parent, bg=self.BG)
+        scroll_host.pack(fill="both", expand=True)
+
+        canvas = tk.Canvas(scroll_host, bg=self.BG, height=350, highlightthickness=0)
+        vbar = SlimScrollbar(scroll_host, command=canvas.yview, bg_color=self.BG, width=7)
+        canvas.configure(yscrollcommand=vbar.set)
+        vbar.pack(side="right", fill="y", padx=(3, 0))
+        canvas.pack(side="left", fill="both", expand=True)
+
         inner = tk.Frame(canvas, bg=self.BG)
         wid = canvas.create_window((0, 0), window=inner, anchor="nw")
         inner.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
         canvas.bind("<Configure>", lambda e: canvas.itemconfigure(wid, width=e.width))
 
         def on_wheel(e):
+            self.tip.hide()
             canvas.yview_scroll(int(-1 * (e.delta / 120)), "units")
 
         canvas.bind("<MouseWheel>", on_wheel)
         self._headless_wheel_fn = on_wheel
 
-        # 0. Headless Manager Card (OS-level SW_HIDE + EcoQoS + RAM Trim + Per-Client Toggle, Anti-AFK Safe)
+        # --- SECTION: HEADLESS MODE ---
+        tk.Label(inner, text="HEADLESS MODE", fg=self.MUTED, bg=self.BG, font=("Segoe UI Semibold", 7), anchor="w").pack(fill="x", pady=(0, 3))
+
         hl_wrap = tk.Frame(inner, bg=self.GLASS_BORDER, padx=1, pady=1)
-        hl_wrap.pack(fill="x", pady=(0, 6))
+        hl_wrap.pack(fill="x", pady=(0, 8))
         hl_card = tk.Frame(hl_wrap, bg=self.GLASS, padx=10, pady=8)
         hl_card.pack(fill="x")
-        hl_card.bind("<MouseWheel>", on_wheel)
 
         hl_hdr = tk.Frame(hl_card, bg=self.GLASS)
         hl_hdr.pack(fill="x")
-        tk.Label(hl_hdr, text="Headless Manager", fg=self.TEXT, bg=self.GLASS, font=("Segoe UI Semibold", 9), anchor="w").pack(side="left")
+        tk.Label(hl_hdr, text="Auto-Hide Roblox Windows", fg=self.TEXT, bg=self.GLASS, font=("Segoe UI Semibold", 9), anchor="w").pack(side="left")
         self.headless_toggle_tuning = GlassToggle(
             hl_hdr, initial=self.headless_enabled,
-            on_toggle=lambda: self._run_action("Updating Headless Mode…", self._act_toggle_headless),
+            on_toggle=lambda: self._run_action("Toggling Headless Mode…", self._act_toggle_headless),
             bg_color=self.GLASS, on_color=self.IOS_SKY,
         )
         self.headless_toggle_tuning.pack(side="right")
-        self.tip.attach(self.headless_toggle_tuning, "Enable Headless Manager: scans every interval and hides Roblox windows with EcoQoS + RAM trim. Anti-AFK automatically wakes & re-hides them so they never kick.")
+        self.tip.attach(self.headless_toggle_tuning, "Automatically hides running Roblox windows off screen & taskbar to save CPU/RAM while Anti-AFK stays active.")
 
         self.headless_tuning_sub = tk.Label(
             hl_card,
-            text=f"Active ({self.headless_scan_interval}s) • Anti-AFK safe" if self.headless_enabled else "Auto-hides clients + Eco/RAM trim (Anti-AFK safe)",
+            text=f"ON • {self._headless_mode_tag()} mode (check every {self.headless_scan_interval}s)" if self.headless_enabled else "Hides windows to save PC resources (Anti-AFK stays ON)",
             fg=self.IOS_SKY if self.headless_enabled else self.MUTED,
-            bg=self.GLASS, font=("Segoe UI", 8), anchor="w",
+            bg=self.GLASS, font=("Segoe UI", 8), anchor="w", justify="left", wraplength=286,
         )
-        self.headless_tuning_sub.pack(fill="x", pady=(2, 5))
+        self.headless_tuning_sub.pack(fill="x", pady=(2, 6))
+
+        hl_mode_row = tk.Frame(hl_card, bg=self.GLASS)
+        hl_mode_row.pack(fill="x", pady=(0, 3))
+        tk.Label(hl_mode_row, text="Mode", fg=self.MUTED, bg=self.GLASS, font=("Segoe UI Semibold", 8)).pack(side="left")
+
+        self._hl_mode_btns: dict[str, GlassMiniButton] = {}
+        mode_defs = [
+            ("turbo", "Turbo", "Full speed while hidden (no CPU cap, stays awake off-screen) — fastest banner pulls & animations."),
+            ("fast", "Fast", "Smooth speed while hidden (stays awake off-screen + Efficiency Mode) — smooth banner pulls/eggs with lower CPU."),
+            ("ultra", "Ultra", "Max CPU & RAM savings (minimizes + hides + Efficiency Mode) — best for pure AFK farming with 30–70+ accounts."),
+        ]
+        for mkey, mlabel, mtip in mode_defs:
+            mb = GlassMiniButton(
+                hl_mode_row, mlabel,
+                lambda mk=mkey: self._run_action(f"Headless → {mk.title()}…", self._act_set_headless_mode, mk),
+                parent_bg=self.GLASS, fill_idle="#222A3A", fill_hover="#2E384D",
+                border_idle="#364259", text_color=self.TEXT, width=52, height=22, radius=7, font_size=8,
+            )
+            mb.pack(side="right", padx=(3, 0))
+            self.tip.attach(mb, mtip)
+            self._hl_mode_btns[mkey] = mb
+
+        self.headless_mode_hint = tk.Label(
+            hl_card, text="", fg=self.MUTED, bg=self.GLASS, font=("Segoe UI", 7), anchor="w",
+        )
+        self.headless_mode_hint.pack(fill="x", pady=(0, 6))
+        self._update_headless_mode_btns()
 
         hl_ctrl_row = tk.Frame(hl_card, bg=self.GLASS)
         hl_ctrl_row.pack(fill="x", pady=(0, 6))
@@ -1825,18 +1964,18 @@ class SongzaAltsApp:
 
         b_hl_minus = GlassMiniButton(
             hl_ctrl_row, "−", lambda: self._step_headless_interval(-1),
-            parent_bg=self.GLASS, fill_idle="#252B3B", fill_hover="#333C54",
-            border_idle="#3C4660", text_color=self.TEXT, width=20, height=22, radius=6, font_size=9,
+            parent_bg=self.GLASS, fill_idle="#222A3A", fill_hover="#2E384D",
+            border_idle="#364259", text_color=self.TEXT, width=22, height=22, radius=6, font_size=9,
             repeat=True,
         )
-        b_hl_minus.pack(side="left", padx=(4, 2))
-        self.tip.attach(b_hl_minus, "Decrease scan interval (seconds).")
+        b_hl_minus.pack(side="left", padx=(5, 2))
+        self.tip.attach(b_hl_minus, "Check for new windows more often.")
 
         self.hl_interval_var = tk.StringVar(value=str(self.headless_scan_interval))
         hl_entry = tk.Entry(
             hl_ctrl_row, textvariable=self.hl_interval_var, width=3,
-            bg="#131620", fg=self.TEXT, insertbackground=self.IOS_SKY,
-            relief="flat", highlightthickness=1, highlightbackground="#353D52",
+            bg="#0F1219", fg=self.TEXT, insertbackground=self.IOS_SKY,
+            relief="flat", highlightthickness=1, highlightbackground="#334059",
             highlightcolor=self.IOS_SKY, font=("Segoe UI Semibold", 8), justify="center",
         )
         hl_entry.pack(side="left", ipady=1)
@@ -1845,69 +1984,50 @@ class SongzaAltsApp:
             lambda: self._apply_headless_interval_from_entry(force=False),
             lambda: self.hl_interval_var.set(str(self.headless_scan_interval)),
         )
-        self.tip.attach(hl_entry, "Headless scan interval in seconds (2–120s).")
+        self.tip.attach(hl_entry, "How often (2–120 seconds) Headless checks for newly opened Roblox windows.")
 
         b_hl_plus = GlassMiniButton(
             hl_ctrl_row, "+", lambda: self._step_headless_interval(1),
-            parent_bg=self.GLASS, fill_idle="#252B3B", fill_hover="#333C54",
-            border_idle="#3C4660", text_color=self.TEXT, width=20, height=22, radius=6, font_size=9,
+            parent_bg=self.GLASS, fill_idle="#222A3A", fill_hover="#2E384D",
+            border_idle="#364259", text_color=self.TEXT, width=22, height=22, radius=6, font_size=9,
             repeat=True,
         )
-        b_hl_plus.pack(side="left", padx=(2, 2))
-        self.tip.attach(b_hl_plus, "Increase scan interval (seconds).")
-        tk.Label(hl_ctrl_row, text="s", fg=self.MUTED, bg=self.GLASS, font=("Segoe UI", 8)).pack(side="left")
+        b_hl_plus.pack(side="left", padx=(2, 3))
+        self.tip.attach(b_hl_plus, "Check for new windows less often.")
+        tk.Label(hl_ctrl_row, text="sec", fg=self.MUTED, bg=self.GLASS, font=("Segoe UI", 8)).pack(side="left")
 
         b_hl_show = GlassMiniButton(
-            hl_ctrl_row, "Show",
-            lambda: self._run_action("Showing all headless…", self._act_headless_show_all),
-            parent_bg=self.GLASS, fill_idle="#252B3B", fill_hover="#333C54",
-            border_idle="#3C4660", text_color=self.TEXT, width=40, height=22, radius=7, font_size=7,
+            hl_ctrl_row, "Show All",
+            lambda: self._run_action("Showing all clients…", self._act_headless_show_all),
+            parent_bg=self.GLASS, fill_idle="#222A3A", fill_hover="#2E384D",
+            border_idle="#364259", text_color=self.TEXT, width=56, height=22, radius=7, font_size=8,
         )
         b_hl_show.pack(side="right")
-        self.tip.attach(b_hl_show, "Restore and show all hidden Roblox windows immediately.")
+        self.tip.attach(b_hl_show, "Turn Headless OFF, show all Roblox windows, and align them into 8 per row.")
 
         b_hl_hide = GlassMiniButton(
-            hl_ctrl_row, "Hide",
-            lambda: self._run_action("Hiding all headless…", self._act_headless_hide_all),
-            parent_bg=self.GLASS, fill_idle=self.IOS_BLUE, fill_hover="#3399FF",
-            border_idle="#4DA6FF", text_color="#FFFFFF", width=38, height=22, radius=7, font_size=7,
+            hl_ctrl_row, "Hide All",
+            lambda: self._run_action("Hiding all clients…", self._act_headless_hide_all),
+            parent_bg=self.GLASS, fill_idle=self.IOS_BLUE, fill_hover="#3B82F6",
+            border_idle="#60A5FA", text_color="#FFFFFF", width=54, height=22, radius=7, font_size=8,
         )
-        b_hl_hide.pack(side="right", padx=(0, 3))
-        self.tip.attach(b_hl_hide, "Hide all running Roblox windows into Headless Mode right now.")
+        b_hl_hide.pack(side="right", padx=(0, 4))
+        self.tip.attach(b_hl_hide, "Turn Headless ON and hide every running Roblox window right now.")
 
-        hl_mode_row = tk.Frame(hl_card, bg=self.GLASS)
-        hl_mode_row.pack(fill="x", pady=(0, 6))
-        tk.Label(hl_mode_row, text="Speed", fg=self.MUTED, bg=self.GLASS, font=("Segoe UI Semibold", 8)).pack(side="left")
-
-        self._hl_mode_btns: dict[str, GlassMiniButton] = {}
-        mode_defs = [
-            ("turbo", "Turbo", "Off-screen awake cloak + Normal priority — 100% full speed banner pulls & animations while hidden."),
-            ("fast", "Fast", "Off-screen awake cloak + Win11 Eco (~28% less CPU) — smooth banner pulls/eggs with ZERO pause while hidden."),
-            ("ultra", "Ultra", "Minimize + Hide + Win11 Eco (~47% less CPU, zero freeze) — best for AFK / 30–70+ alts."),
-        ]
-        for mkey, mlabel, mtip in mode_defs:
-            mb = GlassMiniButton(
-                hl_mode_row, mlabel,
-                lambda mk=mkey: self._run_action(f"Headless → {mk.title()}…", self._act_set_headless_mode, mk),
-                parent_bg=self.GLASS, fill_idle="#252B3B", fill_hover="#333C54",
-                border_idle="#3C4660", text_color=self.MUTED,
-                width=44, height=21, radius=7, font_size=7,
-            )
-            mb.pack(side="right", padx=(3, 0))
-            self.tip.attach(mb, mtip)
-            self._hl_mode_btns[mkey] = mb
-        self._update_headless_mode_btns()
-
-        hl_list_box = tk.Frame(hl_card, bg="#0D1017", highlightthickness=1, highlightbackground="#262C3D", padx=3, pady=3)
+        hl_list_box = tk.Frame(hl_card, bg="#0B0E14", highlightthickness=1, highlightbackground="#252E40", padx=3, pady=3)
         hl_list_box.pack(fill="x")
-        hl_list_canvas = tk.Canvas(hl_list_box, bg="#0D1017", height=36, highlightthickness=0)
-        hl_list_canvas.pack(fill="x", expand=True)
-        hl_list_inner = tk.Frame(hl_list_canvas, bg="#0D1017")
+        hl_list_canvas = tk.Canvas(hl_list_box, bg="#0B0E14", height=36, highlightthickness=0)
+        hl_vbar = SlimScrollbar(hl_list_box, command=hl_list_canvas.yview, bg_color="#0B0E14", width=6)
+        hl_list_canvas.configure(yscrollcommand=hl_vbar.set)
+        hl_vbar.pack(side="right", fill="y", padx=(2, 0))
+        hl_list_canvas.pack(side="left", fill="x", expand=True)
+        hl_list_inner = tk.Frame(hl_list_canvas, bg="#0B0E14")
         hl_list_wid = hl_list_canvas.create_window((0, 0), window=hl_list_inner, anchor="nw")
         hl_list_inner.bind("<Configure>", lambda _e: hl_list_canvas.configure(scrollregion=hl_list_canvas.bbox("all")))
         hl_list_canvas.bind("<Configure>", lambda e: hl_list_canvas.itemconfigure(hl_list_wid, width=e.width))
 
         def on_hl_list_wheel(e):
+            self.tip.hide()
             if hl_list_inner.winfo_reqheight() > hl_list_canvas.winfo_height() + 2:
                 hl_list_canvas.yview_scroll(int(-1 * (e.delta / 120)), "units")
                 return "break"
@@ -1918,32 +2038,34 @@ class SongzaAltsApp:
         self._headless_wheel_fn = on_hl_list_wheel
         self._headless_list_canvas = hl_list_canvas
         self._headless_list_frame = hl_list_inner
-        tk.Label(hl_list_inner, text="No Roblox clients running", fg=self.MUTED, bg="#0D1017", font=("Segoe UI", 8), pady=10).pack(fill="x")
+        tk.Label(hl_list_inner, text="No Roblox clients running", fg=self.MUTED, bg="#0B0E14", font=("Segoe UI", 8), pady=9).pack(fill="x")
+
+        # --- SECTION: PERFORMANCE LIMITS ---
+        tk.Label(inner, text="PERFORMANCE LIMITS", fg=self.MUTED, bg=self.BG, font=("Segoe UI Semibold", 7), anchor="w").pack(fill="x", pady=(2, 3))
 
         # 1. FPS Limit Card
         fps_wrap = tk.Frame(inner, bg=self.GLASS_BORDER, padx=1, pady=1)
         fps_wrap.pack(fill="x", pady=(0, 6))
         fps_card = tk.Frame(fps_wrap, bg=self.GLASS, padx=10, pady=8)
         fps_card.pack(fill="x")
-        fps_card.bind("<MouseWheel>", on_wheel)
 
         fps_top = tk.Frame(fps_card, bg=self.GLASS)
         fps_top.pack(fill="x")
         tk.Label(fps_top, text="FPS Limit", fg=self.TEXT, bg=self.GLASS, font=("Segoe UI Semibold", 9), anchor="w").pack(side="left")
-        tk.Label(fps_top, text=" 0=Off", fg=self.MUTED, bg=self.GLASS, font=("Segoe UI", 7)).pack(side="left")
+        tk.Label(fps_top, text=" 5–360 (0=Off)", fg=self.MUTED, bg=self.GLASS, font=("Segoe UI", 7)).pack(side="left")
 
         b_fps = GlassMiniButton(
-            fps_top, "Set", lambda: self._apply_fps_from_entry(force=True),
-            parent_bg=self.GLASS, fill_idle=self.IOS_BLUE, fill_hover="#3399FF",
-            border_idle="#4DA6FF", text_color="#FFFFFF", width=38, height=24, radius=8,
+            fps_top, "Save", lambda: self._apply_fps_from_entry(force=True),
+            parent_bg=self.GLASS, fill_idle=self.IOS_BLUE, fill_hover="#3B82F6",
+            border_idle="#60A5FA", text_color="#FFFFFF", width=44, height=24, radius=8,
         )
         b_fps.pack(side="right")
-        self.tip.attach(b_fps, "Saves Roblox FPS cap (lower FPS = less GPU load). Auto-applies on Enter or click outside too.")
+        self.tip.attach(b_fps, "Saves the max frame rate used when launching clients or running Team Queue.")
 
         b_fps_plus = GlassMiniButton(
             fps_top, "+", lambda: self._step_fps(1),
-            parent_bg=self.GLASS, fill_idle="#252B3B", fill_hover="#333C54",
-            border_idle="#3C4660", text_color=self.TEXT, width=22, height=24, radius=7, font_size=9,
+            parent_bg=self.GLASS, fill_idle="#222A3A", fill_hover="#2E384D",
+            border_idle="#364259", text_color=self.TEXT, width=22, height=24, radius=7, font_size=9,
             repeat=True,
         )
         b_fps_plus.pack(side="right", padx=(2, 4))
@@ -1952,8 +2074,8 @@ class SongzaAltsApp:
         self.fps_var = tk.StringVar(value=str(self.custom_fps))
         fps_entry = tk.Entry(
             fps_top, textvariable=self.fps_var, width=4,
-            bg="#131620", fg=self.TEXT, insertbackground=self.IOS_SKY,
-            relief="flat", highlightthickness=1, highlightbackground="#353D52",
+            bg="#0F1219", fg=self.TEXT, insertbackground=self.IOS_SKY,
+            relief="flat", highlightthickness=1, highlightbackground="#334059",
             highlightcolor=self.IOS_SKY, font=("Segoe UI Semibold", 9), justify="center",
         )
         fps_entry.pack(side="right", padx=2, ipady=2)
@@ -1962,52 +2084,54 @@ class SongzaAltsApp:
             lambda: self._apply_fps_from_entry(force=False),
             lambda: self.fps_var.set(str(self.custom_fps)),
         )
-        self.tip.attach(fps_entry, "Click to type (5–360, 0=Off). Auto-applies on Enter or when you click outside.")
+        self.tip.attach(fps_entry, "Type an FPS cap (5–360, or 0 for uncapped) and press Enter.")
 
         b_fps_minus = GlassMiniButton(
             fps_top, "−", lambda: self._step_fps(-1),
-            parent_bg=self.GLASS, fill_idle="#252B3B", fill_hover="#333C54",
-            border_idle="#3C4660", text_color=self.TEXT, width=22, height=24, radius=7, font_size=9,
+            parent_bg=self.GLASS, fill_idle="#222A3A", fill_hover="#2E384D",
+            border_idle="#364259", text_color=self.TEXT, width=22, height=24, radius=7, font_size=9,
             repeat=True,
         )
         b_fps_minus.pack(side="right", padx=(0, 2))
         self.tip.attach(b_fps_minus, "Decrease FPS limit (click or hold).")
-        tk.Label(fps_card, text="Next launch & Team Queue (5–360 overrides RoALT)", fg=self.MUTED, bg=self.GLASS, font=("Segoe UI", 8), anchor="w").pack(fill="x", pady=(4, 0))
+        tk.Label(
+            fps_card, text="Applies on next client launch & Team Queue (lower FPS = less GPU)",
+            fg=self.MUTED, bg=self.GLASS, font=("Segoe UI", 8), anchor="w", justify="left", wraplength=286,
+        ).pack(fill="x", pady=(4, 0))
 
         # 2. Live CPU Cap % Card
         cpu_wrap = tk.Frame(inner, bg=self.GLASS_BORDER, padx=1, pady=1)
         cpu_wrap.pack(fill="x", pady=(0, 6))
         cpu_card = tk.Frame(cpu_wrap, bg=self.GLASS, padx=10, pady=8)
         cpu_card.pack(fill="x")
-        cpu_card.bind("<MouseWheel>", on_wheel)
 
         cpu_top = tk.Frame(cpu_card, bg=self.GLASS)
         cpu_top.pack(fill="x")
         tk.Label(cpu_top, text="CPU Cap %", fg=self.TEXT, bg=self.GLASS, font=("Segoe UI Semibold", 9), anchor="w").pack(side="left")
-        tk.Label(cpu_top, text=" Off/1–100", fg=self.MUTED, bg=self.GLASS, font=("Segoe UI", 7)).pack(side="left")
+        tk.Label(cpu_top, text=" 1–100 / Off", fg=self.MUTED, bg=self.GLASS, font=("Segoe UI", 7)).pack(side="left")
 
         b_cpu = GlassMiniButton(
             cpu_top, "Apply", lambda: self._apply_cpu_from_entry(force=True),
-            parent_bg=self.GLASS, fill_idle=self.IOS_GREEN, fill_hover="#4DE073",
-            border_idle="#6BE88B", text_color="#0A1A0E", width=42, height=24, radius=8,
+            parent_bg=self.GLASS, fill_idle="#16A34A", fill_hover="#22C55E",
+            border_idle="#4ADE80", text_color="#FFFFFF", width=46, height=24, radius=8,
         )
         b_cpu.pack(side="right")
-        self.tip.attach(b_cpu, "Instantly caps max CPU % per client in real time. Auto-applies on Enter or click outside too.")
+        self.tip.attach(b_cpu, "Limits max CPU % per running client immediately via RoALT.")
 
         b_cpu_plus = GlassMiniButton(
             cpu_top, "+", lambda: self._step_cpu(1),
-            parent_bg=self.GLASS, fill_idle="#252B3B", fill_hover="#333C54",
-            border_idle="#3C4660", text_color=self.TEXT, width=22, height=24, radius=7, font_size=9,
+            parent_bg=self.GLASS, fill_idle="#222A3A", fill_hover="#2E384D",
+            border_idle="#364259", text_color=self.TEXT, width=22, height=24, radius=7, font_size=9,
             repeat=True,
         )
         b_cpu_plus.pack(side="right", padx=(2, 4))
-        self.tip.attach(b_cpu_plus, "Increase live CPU cap % (click or hold).")
+        self.tip.attach(b_cpu_plus, "Increase CPU cap % (click or hold).")
 
         self.cpu_var = tk.StringVar(value="Off" if self.custom_cpu_cap is None else str(self.custom_cpu_cap))
         cpu_entry = tk.Entry(
             cpu_top, textvariable=self.cpu_var, width=4,
-            bg="#131620", fg=self.TEXT, insertbackground=self.IOS_GREEN,
-            relief="flat", highlightthickness=1, highlightbackground="#353D52",
+            bg="#0F1219", fg=self.TEXT, insertbackground=self.IOS_GREEN,
+            relief="flat", highlightthickness=1, highlightbackground="#334059",
             highlightcolor=self.IOS_GREEN, font=("Segoe UI Semibold", 9), justify="center",
         )
         cpu_entry.pack(side="right", padx=2, ipady=2)
@@ -2016,42 +2140,60 @@ class SongzaAltsApp:
             lambda: self._apply_cpu_from_entry(force=False),
             lambda: self.cpu_var.set("Off" if self.custom_cpu_cap is None else str(self.custom_cpu_cap)),
         )
-        self.tip.attach(cpu_entry, "Click to type (1–100 or 0/Off). Auto-applies live on Enter or when you click outside.")
+        self.tip.attach(cpu_entry, "Type 1–100 (or 0/Off) to cap CPU per client in real time.")
 
         b_cpu_minus = GlassMiniButton(
             cpu_top, "−", lambda: self._step_cpu(-1),
-            parent_bg=self.GLASS, fill_idle="#252B3B", fill_hover="#333C54",
-            border_idle="#3C4660", text_color=self.TEXT, width=22, height=24, radius=7, font_size=9,
+            parent_bg=self.GLASS, fill_idle="#222A3A", fill_hover="#2E384D",
+            border_idle="#364259", text_color=self.TEXT, width=22, height=24, radius=7, font_size=9,
             repeat=True,
         )
         b_cpu_minus.pack(side="right", padx=(0, 2))
-        self.tip.attach(b_cpu_minus, "Decrease live CPU cap % (click or hold).")
-        tk.Label(cpu_card, text="Live cap + auto-applies to newly joined clients", fg=self.IOS_GREEN, bg=self.GLASS, font=("Segoe UI", 8), anchor="w").pack(fill="x", pady=(4, 0))
+        self.tip.attach(b_cpu_minus, "Decrease CPU cap % (click or hold).")
+        tk.Label(
+            cpu_card, text="Applies live now & automatically to newly joined clients",
+            fg=self.IOS_GREEN, bg=self.GLASS, font=("Segoe UI", 8), anchor="w", justify="left", wraplength=286,
+        ).pack(fill="x", pady=(4, 0))
 
-        # 3. Custom Global Hotkeys Card (Click any box & press keys!)
+        # 3. Quick Presets
+        tk.Label(inner, text="QUICK PRESETS", fg=self.MUTED, bg=self.BG, font=("Segoe UI Semibold", 7), anchor="w").pack(fill="x", pady=(2, 3))
+
+        p1 = GlassPillAction(inner, "❄", "Max Alts (30–70+)", "5 FPS • 2% CPU", lambda: self._apply_profile(5, 2), parent_bg=self.BG, accent=self.IOS_SKY, height=32)
+        p1.pack(fill="x", pady=2)
+        self.tip.attach(p1, "Lowest CPU preset for 30–70+ accounts: 2% live CPU cap + 5 FPS on next launch.")
+
+        p2 = GlassPillAction(inner, "⚖", "Balanced (15–30 alts)", "10 FPS • 5% CPU", lambda: self._apply_profile(10, 5), parent_bg=self.BG, accent=self.IOS_GREEN, height=32)
+        p2.pack(fill="x", pady=2)
+        self.tip.attach(p2, "Smooth farm preset for 15–30 accounts: 5% live CPU cap + 10 FPS on next launch.")
+
+        p3 = GlassPillAction(inner, "⚡", "Full Speed (Play)", "60 FPS • No Cap", lambda: self._apply_profile(60, None), parent_bg=self.BG, accent=self.IOS_AMBER, height=32)
+        p3.pack(fill="x", pady=(2, 6))
+        self.tip.attach(p3, "Removes CPU cap immediately and saves 60 FPS for normal gameplay.")
+
+        # --- SECTION: SHORTCUTS & SYSTEM ---
+        tk.Label(inner, text="SHORTCUTS & SYSTEM", fg=self.MUTED, bg=self.BG, font=("Segoe UI Semibold", 7), anchor="w").pack(fill="x", pady=(2, 3))
+
         hk_wrap = tk.Frame(inner, bg=self.GLASS_BORDER, padx=1, pady=1)
         hk_wrap.pack(fill="x", pady=(0, 6))
         hk_card = tk.Frame(hk_wrap, bg=self.GLASS, padx=10, pady=8)
         hk_card.pack(fill="x")
-        hk_card.bind("<MouseWheel>", on_wheel)
 
         hk_hdr = tk.Frame(hk_card, bg=self.GLASS)
         hk_hdr.pack(fill="x", pady=(0, 5))
         tk.Label(hk_hdr, text="Global Hotkeys", fg=self.TEXT, bg=self.GLASS, font=("Segoe UI Semibold", 9), anchor="w").pack(side="left")
-        tk.Label(hk_hdr, text="Click box & press keys", fg=self.MUTED, bg=self.GLASS, font=("Segoe UI", 7), anchor="e").pack(side="right")
+        tk.Label(hk_hdr, text="Click box & press key", fg=self.MUTED, bg=self.GLASS, font=("Segoe UI", 7), anchor="e").pack(side="right")
 
         self.hk_boxes: dict[str, HotkeyRecorderBox] = {}
         hk_rows = [
-            ("show_all", "Show All", "Global hotkey to restore/show all Roblox windows anywhere."),
-            ("hide_all", "Hide All", "Global hotkey to minimize/hide all Roblox windows anywhere."),
-            ("align_all", "Align All (Tile)", "Global hotkey to team-tile all Roblox windows anywhere."),
-            ("micro_align", "Micro Align", "Global hotkey to micro team-tile all Roblox windows anywhere."),
+            ("show_all", "Show All Windows", "Show all clients & align 8 per row from anywhere."),
+            ("hide_all", "Hide All (Headless)", "Hide all clients into Headless Mode from anywhere."),
+            ("align_all", "Tile Grid", "Arrange all clients into a balanced team grid."),
+            ("micro_align", "Micro Grid (8/row)", "Arrange all clients into 8 per row grouped by team."),
         ]
         for key_id, label, tip_t in hk_rows:
             r = tk.Frame(hk_card, bg=self.GLASS)
             r.pack(fill="x", pady=2)
-            r.bind("<MouseWheel>", on_wheel)
-            tk.Label(r, text=label, fg="#CFD7EC", bg=self.GLASS, font=("Segoe UI", 8), anchor="w").pack(side="left")
+            tk.Label(r, text=label, fg="#CBD5E1", bg=self.GLASS, font=("Segoe UI", 8), anchor="w").pack(side="left")
             box = HotkeyRecorderBox(
                 r, self.hotkeys.get(key_id, "Off"),
                 lambda val, kid=key_id: self._on_hotkey_edited(kid, val),
@@ -2060,96 +2202,74 @@ class SongzaAltsApp:
             )
             box.pack(side="right", ipady=2)
             self.hk_boxes[key_id] = box
-            self.tip.attach(box, f"{tip_t} Press Backspace to disable.")
+            self.tip.attach(box, f"{tip_t} Press Backspace to turn off.")
 
-        # 4. Quick Profiles
-        tk.Label(inner, text="Quick Profiles", fg=self.MUTED, bg=self.BG, font=("Segoe UI Semibold", 8), anchor="w").pack(fill="x", pady=(2, 3))
-
-        p1 = GlassPillAction(inner, "❄", "Ultra Farm (30–60 alts)", "5 FPS • 2% CPU", lambda: self._apply_profile(5, 2), parent_bg=self.BG, accent=self.IOS_SKY, height=32)
-        p1.pack(fill="x", pady=2)
-        self.tip.attach(p1, "Ultra low-CPU farm (30–60+ alts): applies 2% live CPU cap now and saves 5 FPS (RoALT min) for next launch.")
-
-        p2 = GlassPillAction(inner, "⚖", "Balanced (15–30 alts)", "5 FPS • 4% CPU", lambda: self._apply_profile(5, 4), parent_bg=self.BG, accent=self.IOS_GREEN, height=32)
-        p2.pack(fill="x", pady=2)
-        self.tip.attach(p2, "Balanced farm (15–30 alts): applies 4% live CPU cap now and saves 5 FPS for next launch.")
-
-        p3 = GlassPillAction(inner, "⚡", "Full Speed (Manual Play)", "60 FPS • No Cap", lambda: self._apply_profile(60, None), parent_bg=self.BG, accent=self.IOS_AMBER, height=32)
-        p3.pack(fill="x", pady=2)
-        self.tip.attach(p3, "Removes CPU cap immediately and sets 60 FPS for smooth manual playing.")
-
-        # 5. Window Team Labels Toggle
+        # Window Team Labels Toggle
         bdg_wrap = tk.Frame(inner, bg=self.GLASS_BORDER, padx=1, pady=1)
-        bdg_wrap.pack(fill="x", pady=(6, 4))
+        bdg_wrap.pack(fill="x", pady=(0, 5))
         bdg_card = tk.Frame(bdg_wrap, bg=self.GLASS, padx=10, pady=7)
         bdg_card.pack(fill="x")
         bdg_left = tk.Frame(bdg_card, bg=self.GLASS)
         bdg_left.pack(side="left", fill="x", expand=True)
-        tk.Label(bdg_left, text="Window Team Labels", fg=self.TEXT, bg=self.GLASS, font=("Segoe UI Semibold", 9), anchor="w").pack(fill="x")
-        tk.Label(bdg_left, text="Shows Username + Team tag", fg=self.MUTED, bg=self.GLASS, font=("Segoe UI", 8), anchor="w").pack(fill="x")
+        tk.Label(bdg_left, text="Window Team Tags", fg=self.TEXT, bg=self.GLASS, font=("Segoe UI Semibold", 9), anchor="w").pack(fill="x")
+        tk.Label(bdg_left, text="Show account & team name on titlebars", fg=self.MUTED, bg=self.GLASS, font=("Segoe UI", 8), anchor="w").pack(fill="x")
         self.badge_toggle = GlassToggle(bdg_card, initial=self.badges_enabled, on_toggle=self._toggle_badges, bg_color=self.GLASS, on_color=self.IOS_BLUE)
         self.badge_toggle.pack(side="right", padx=(8, 0))
-        self.tip.attach(self.badge_toggle, "Shows or hides the Username + Team badge on every Roblox window titlebar.")
+        self.tip.attach(self.badge_toggle, "Displays a clean Username + Team tag on each visible Roblox window titlebar.")
 
-        # 6. Auto-Start with Windows Toggle
+        # Auto-Start with Windows Toggle
         as_wrap = tk.Frame(inner, bg=self.GLASS_BORDER, padx=1, pady=1)
-        as_wrap.pack(fill="x", pady=(2, 2))
+        as_wrap.pack(fill="x", pady=(0, 5))
         as_card = tk.Frame(as_wrap, bg=self.GLASS, padx=10, pady=7)
         as_card.pack(fill="x")
         as_left = tk.Frame(as_card, bg=self.GLASS)
         as_left.pack(side="left", fill="x", expand=True)
         tk.Label(as_left, text="Start with Windows", fg=self.TEXT, bg=self.GLASS, font=("Segoe UI Semibold", 9), anchor="w").pack(fill="x")
-        tk.Label(as_left, text="Auto-open SongzaALTS on boot", fg=self.MUTED, bg=self.GLASS, font=("Segoe UI", 8), anchor="w").pack(fill="x")
+        tk.Label(as_left, text="Open SongzaALTS automatically on boot", fg=self.MUTED, bg=self.GLASS, font=("Segoe UI", 8), anchor="w").pack(fill="x")
         self.autostart_toggle = GlassToggle(as_card, initial=self.autostart_enabled, on_toggle=self._toggle_autostart, bg_color=self.GLASS, on_color=self.IOS_GREEN)
         self.autostart_toggle.pack(side="right", padx=(8, 0))
-        self.tip.attach(self.autostart_toggle, "Automatically launches SongzaALTS every time Windows starts.")
+        self.tip.attach(self.autostart_toggle, "Automatically starts SongzaALTS when you sign in to Windows.")
 
-        # 7. Auto-Update & Desktop Shortcut Card
+        # Auto-Update & Desktop Shortcut Card
         up_wrap = tk.Frame(inner, bg=self.GLASS_BORDER, padx=1, pady=1)
-        up_wrap.pack(fill="x", pady=(4, 2))
+        up_wrap.pack(fill="x", pady=(0, 2))
         up_card = tk.Frame(up_wrap, bg=self.GLASS, padx=10, pady=7)
         up_card.pack(fill="x")
         up_left = tk.Frame(up_card, bg=self.GLASS)
         up_left.pack(side="left", fill="x", expand=True)
-        tk.Label(up_left, text="Update & Shortcut", fg=self.TEXT, bg=self.GLASS, font=("Segoe UI Semibold", 9), anchor="w").pack(fill="x")
-        tk.Label(up_left, text="GitHub auto-update or Desktop icon", fg=self.MUTED, bg=self.GLASS, font=("Segoe UI", 8), anchor="w").pack(fill="x")
+        tk.Label(up_left, text="App Update & Icon", fg=self.TEXT, bg=self.GLASS, font=("Segoe UI Semibold", 9), anchor="w").pack(fill="x")
+        tk.Label(up_left, text="Get latest update or add Desktop icon", fg=self.MUTED, bg=self.GLASS, font=("Segoe UI", 8), anchor="w").pack(fill="x")
         b_upd = GlassMiniButton(
             up_card, "↻ Update",
-            lambda: self._run_action("Checking GitHub updates…", self._act_check_update),
-            parent_bg=self.GLASS, fill_idle=self.IOS_BLUE, fill_hover="#3399FF",
-            border_idle="#4DA6FF", text_color="#FFFFFF", width=56, height=24, radius=8, font_size=7,
+            lambda: self._run_action("Checking for updates…", self._act_check_update),
+            parent_bg=self.GLASS, fill_idle=self.IOS_BLUE, fill_hover="#3B82F6",
+            border_idle="#60A5FA", text_color="#FFFFFF", width=58, height=24, radius=8, font_size=8,
         )
         b_upd.pack(side="right", padx=(4, 0))
-        self.tip.attach(b_upd, "Checks GitHub for the latest SongzaALTS release, updates safely, and relaunches without losing settings or headless windows.")
+        self.tip.attach(b_upd, "Downloads the latest SongzaALTS update from GitHub and restarts seamlessly without losing settings.")
 
         b_lnk = GlassMiniButton(
             up_card, "★ Icon",
-            lambda: self._run_action("Creating Desktop shortcut…", create_desktop_shortcut),
-            parent_bg=self.GLASS, fill_idle="#252B3B", fill_hover="#333C54",
-            border_idle="#3C4660", text_color=self.IOS_SKY, width=48, height=24, radius=8, font_size=7,
+            lambda: self._run_action("Adding Desktop icon…", create_desktop_shortcut),
+            parent_bg=self.GLASS, fill_idle="#222A3A", fill_hover="#2E384D",
+            border_idle="#364259", text_color=self.IOS_SKY, width=50, height=24, radius=8, font_size=8,
         )
         b_lnk.pack(side="right", padx=(4, 0))
-        self.tip.attach(b_lnk, "Creates a SongzaALTS shortcut icon on your Desktop.")
+        self.tip.attach(b_lnk, "Creates a SongzaALTS shortcut icon on your Windows Desktop.")
 
-        def bind_wheel_all(w: tk.Widget) -> None:
-            if w is hl_list_canvas:
-                return
-            w.bind("<MouseWheel>", on_wheel, add="+")
-            for ch in w.winfo_children():
-                bind_wheel_all(ch)
-
-        bind_wheel_all(inner)
+        bind_mousewheel_tree(inner, on_wheel, skip={hl_list_canvas, hl_vbar})
 
     def _build_logs_tab(self, parent: tk.Frame) -> None:
         # Top Health + Auto-Heal Card
         ah_wrap = tk.Frame(parent, bg=self.GLASS_BORDER, padx=1, pady=1)
         ah_wrap.pack(fill="x", pady=(0, 6))
-        ah_card = tk.Frame(ah_wrap, bg=self.GLASS, padx=9, pady=6)
+        ah_card = tk.Frame(ah_wrap, bg=self.GLASS, padx=10, pady=7)
         ah_card.pack(fill="x")
 
         ah_left = tk.Frame(ah_card, bg=self.GLASS)
         ah_left.pack(side="left", fill="x", expand=True)
         tk.Label(ah_left, text="Auto-Heal Monitor", fg=self.TEXT, bg=self.GLASS, font=("Segoe UI Semibold", 9), anchor="w").pack(fill="x")
-        self._console_health_lbl = tk.Label(ah_left, text="Scanning instances…", fg=self.IOS_GREEN, bg=self.GLASS, font=("Segoe UI", 8), anchor="w")
+        self._console_health_lbl = tk.Label(ah_left, text="Checking running clients…", fg=self.IOS_GREEN, bg=self.GLASS, font=("Segoe UI", 8), anchor="w")
         self._console_health_lbl.pack(fill="x")
 
         self.autoheal_toggle = GlassToggle(
@@ -2159,76 +2279,101 @@ class SongzaAltsApp:
         self.autoheal_toggle.pack(side="right", padx=(8, 0))
         self.tip.attach(
             self.autoheal_toggle,
-            "Automatically fixes stuck starting clients, crashed/disconnected windows, and 4s crash bugs in the background (never re-opens accounts you closed, skips locked accounts).",
+            "Automatically repairs stuck starting windows, disconnects, and 4s launch crashes in the background (never re-opens clients you closed).",
         )
 
-        # Live Console Output Box
+        # Live Console Output Box with SlimScrollbar
         con_wrap = tk.Frame(parent, bg=self.GLASS_BORDER, padx=1, pady=1)
         con_wrap.pack(fill="both", expand=True, pady=(0, 6))
-        con_inner = tk.Frame(con_wrap, bg="#0D1017", padx=5, pady=5)
+        con_inner = tk.Frame(con_wrap, bg="#0B0E14", padx=6, pady=6)
         con_inner.pack(fill="both", expand=True)
 
         txt = tk.Text(
-            con_inner, height=15, width=32, bg="#0D1017", fg="#D8E1F8",
-            insertbackground="#64D2FF", relief="flat", bd=0, highlightthickness=0,
+            con_inner, height=15, width=34, bg="#0B0E14", fg="#E2E8F0",
+            insertbackground="#38BDF8", relief="flat", bd=0, highlightthickness=0,
             font=("Consolas", 8), wrap="word", state="disabled", cursor="arrow",
+            spacing1=2, spacing3=2,
         )
-        txt.pack(fill="both", expand=True)
-        txt.tag_configure("ts", foreground="#5F6B85")
-        txt.tag_configure("ok", foreground="#30D158")
-        txt.tag_configure("info", foreground="#64D2FF")
-        txt.tag_configure("warn", foreground="#FFD60A")
-        txt.tag_configure("err", foreground="#FF453A")
-        txt.tag_configure("dim", foreground="#8E97AF")
+        con_bar = SlimScrollbar(con_inner, command=txt.yview, bg_color="#0B0E14", width=6)
+        txt.configure(yscrollcommand=con_bar.set)
+        con_bar.pack(side="right", fill="y", padx=(4, 0))
+        txt.pack(side="left", fill="both", expand=True)
+
+        txt.tag_configure("ts", foreground="#64748B")
+        txt.tag_configure("badge_ok", foreground="#22C55E", font=("Consolas", 8, "bold"))
+        txt.tag_configure("badge_info", foreground="#38BDF8", font=("Consolas", 8, "bold"))
+        txt.tag_configure("badge_warn", foreground="#F59E0B", font=("Consolas", 8, "bold"))
+        txt.tag_configure("badge_err", foreground="#EF4444", font=("Consolas", 8, "bold"))
+        txt.tag_configure("badge_dim", foreground="#94A3B8")
+        txt.tag_configure("ok", foreground="#BBF7D0")
+        txt.tag_configure("info", foreground="#E2E8F0")
+        txt.tag_configure("warn", foreground="#FDE68A")
+        txt.tag_configure("err", foreground="#FCA5A5")
+        txt.tag_configure("dim", foreground="#94A3B8")
         self._console_text = txt
 
-        # Bottom Console Actions: Auto-Fix All + Copy + Clear
+        # Bottom Console Actions: Fix All + Copy + Clear
         act_row = tk.Frame(parent, bg=self.BG)
         act_row.pack(fill="x")
 
         b_af = GlassMiniButton(
-            act_row, "⚡ Auto-Fix All",
-            lambda: self._run_action("Running Auto-Fix All…", self._act_autofix_all, False),
+            act_row, "⚡ Fix All Now",
+            lambda: self._run_action("Repairing stuck clients…", self._act_autofix_all, False),
             parent_bg=self.BG, fill_idle="#D97706", fill_hover="#F59E0B",
-            border_idle="#FBBF24", text_color="#FFFFFF", width=118, height=26, radius=8, font_size=8,
+            border_idle="#FBBF24", text_color="#FFFFFF", width=110, height=26, radius=8, font_size=8,
         )
         b_af.pack(side="left")
-        self.tip.attach(b_af, "Fixes stuck starting clients, disconnected windows, and 4s launch bug + tunes running clients (never re-opens accounts you closed).")
+        self.tip.attach(b_af, "Repairs stuck starting clients, disconnected windows, and the 4s launch crash bug right now.")
 
         b_clr = GlassMiniButton(
             act_row, "Clear", self._clear_console,
-            parent_bg=self.BG, fill_idle="#252A38", fill_hover="#333A4D",
-            border_idle="#3C455C", text_color="#CFD7EC", width=50, height=26, radius=8, font_size=8,
+            parent_bg=self.BG, fill_idle="#222A3A", fill_hover="#2E384D",
+            border_idle="#364259", text_color="#CBD5E1", width=52, height=26, radius=8, font_size=8,
         )
         b_clr.pack(side="right")
-        self.tip.attach(b_clr, "Clear console log output.")
+        self.tip.attach(b_clr, "Clear all log messages.")
 
         b_cp = GlassMiniButton(
             act_row, "Copy", self._copy_console,
-            parent_bg=self.BG, fill_idle="#252A38", fill_hover="#333A4D",
-            border_idle="#3C455C", text_color=self.IOS_SKY, width=50, height=26, radius=8, font_size=8,
+            parent_bg=self.BG, fill_idle="#222A3A", fill_hover="#2E384D",
+            border_idle="#364259", text_color=self.IOS_SKY, width=52, height=26, radius=8, font_size=8,
         )
         b_cp.pack(side="right", padx=(0, 4))
-        self.tip.attach(b_cp, "Copy all live console logs to clipboard.")
+        self.tip.attach(b_cp, "Copy all log messages to clipboard.")
 
     def _log(self, msg: str, level: str = "info") -> None:
         ts = time.strftime("%H:%M:%S")
-        self._log_lines.append((ts, level, msg))
+        clean_msg = re.sub(r"^[✓✕⚠•▶↻❄🔒♥ℹ]+\s*", "", str(msg or "")).strip()
+        self._log_lines.append((ts, level, clean_msg))
         if len(self._log_lines) > 250:
             self._log_lines = self._log_lines[-250:]
+
+        badge_map = {
+            "ok": (" OK ", "badge_ok"),
+            "info": ("INFO", "badge_info"),
+            "warn": ("WARN", "badge_warn"),
+            "err": ("ALRT", "badge_err"),
+            "dim": (" ·  ", "badge_dim"),
+        }
 
         def append_ui():
             if not self._console_text:
                 return
             try:
                 t = self._console_text
+                # Preserve scroll position if user scrolled up to read older logs!
+                at_bottom = t.yview()[1] >= 0.97
+                lvl = level if level in badge_map else "info"
+                b_txt, b_tag = badge_map[lvl]
                 t.configure(state="normal")
-                t.insert("end", f"[{ts}] ", "ts")
-                t.insert("end", f"{msg}\n", level if level in ("ok", "info", "warn", "err", "dim") else "info")
+                t.insert("end", f"{ts} ", "ts")
+                t.insert("end", f"{b_txt} ", b_tag)
+                t.insert("end", f"{clean_msg}\n", lvl)
                 line_count = int(t.index("end-1c").split(".")[0])
                 if line_count > 260:
                     t.delete("1.0", f"{line_count - 250}.0")
-                t.see("end")
+                if at_bottom:
+                    t.see("end")
                 t.configure(state="disabled")
             except Exception:
                 pass
@@ -2785,10 +2930,17 @@ class SongzaAltsApp:
             return
 
         active_ids = self._active_account_ids()
-        max_h = min(215, max(84, len(favs) * 36 + 4))
+        max_h = min(224, max(86, len(favs) * 37 + 4))
 
-        canvas = tk.Canvas(self.teams_list_host, bg=self.BG, height=max_h, highlightthickness=0)
-        canvas.pack(fill="both", expand=True)
+        list_frame = tk.Frame(self.teams_list_host, bg=self.BG)
+        list_frame.pack(fill="both", expand=True)
+
+        canvas = tk.Canvas(list_frame, bg=self.BG, height=max_h, highlightthickness=0)
+        vbar = SlimScrollbar(list_frame, command=canvas.yview, bg_color=self.BG, width=6)
+        canvas.configure(yscrollcommand=vbar.set)
+        if len(favs) > 6:
+            vbar.pack(side="right", fill="y", padx=(3, 0))
+        canvas.pack(side="left", fill="both", expand=True)
 
         inner = tk.Frame(canvas, bg=self.BG)
         win_id = canvas.create_window((0, 0), window=inner, anchor="nw")
@@ -2796,6 +2948,7 @@ class SongzaAltsApp:
         canvas.bind("<Configure>", lambda e: canvas.itemconfigure(win_id, width=e.width))
 
         def on_wheel(e):
+            self.tip.hide()
             canvas.yview_scroll(int(-1 * (e.delta / 120)), "units")
 
         canvas.bind("<MouseWheel>", on_wheel)
@@ -2808,35 +2961,33 @@ class SongzaAltsApp:
 
             row_wrap = tk.Frame(inner, bg=self.GLASS_BORDER, padx=1, pady=1)
             row_wrap.pack(fill="x", pady=2)
-            row = tk.Frame(row_wrap, bg=self.GLASS, padx=6, pady=4)
+            row = tk.Frame(row_wrap, bg=self.GLASS, padx=7, pady=4)
             row.pack(fill="x")
-            row.bind("<MouseWheel>", on_wheel)
 
             # Queue selection checkbox
             qvar = tk.BooleanVar(value=(fid in self.selected_queue_fids))
             qcb = tk.Checkbutton(
                 row, variable=qvar, bg=self.GLASS, activebackground=self.GLASS,
-                selectcolor="#13151C", fg=self.IOS_SKY, activeforeground=self.IOS_SKY,
+                selectcolor="#0F1219", fg=self.IOS_SKY, activeforeground=self.IOS_SKY,
                 bd=0, highlightthickness=0, padx=0, pady=0, cursor="hand2",
                 command=lambda f_id=fid, v=qvar: self._toggle_team_checkbox(f_id, v.get()),
             )
-            qcb.pack(side="left", padx=(0, 3))
-            self.tip.attach(qcb, f"Include {name} in the Multi-Team Queue.")
+            qcb.pack(side="left", padx=(0, 4))
+            self.tip.attach(qcb, f"Check to include {name} in the launch queue.")
 
             has_drop = bool(mapped) and 0 < running_cnt < len(mapped)
-            dot_col = self.IOS_AMBER if has_drop else (self.IOS_GREEN if running_cnt > 0 else "#4C556E")
+            dot_col = self.IOS_AMBER if has_drop else (self.IOS_GREEN if running_cnt > 0 else "#475569")
             dot = tk.Label(row, text="●", fg=dot_col, bg=self.GLASS, font=("Segoe UI", 7))
             dot.pack(side="left", padx=(0, 4))
-            dot.bind("<MouseWheel>", on_wheel)
 
-            badge = f" {running_cnt}/{len(mapped)}" if mapped else ""
+            badge = f" ({running_cnt}/{len(mapped)})" if mapped else ""
+            disp_name = name if len(name) <= 15 else (name[:14] + "…")
             name_lbl = tk.Label(
-                row, text=f"{name[:11]}{badge}",
-                fg=self.IOS_AMBER if has_drop else (self.TEXT if running_cnt > 0 else "#C8D0E4"),
+                row, text=f"{disp_name}{badge}",
+                fg=self.IOS_AMBER if has_drop else (self.TEXT if running_cnt > 0 else "#CBD5E1"),
                 bg=self.GLASS, font=("Segoe UI Semibold", 8), anchor="w",
             )
             name_lbl.pack(side="left", fill="x", expand=True)
-            name_lbl.bind("<MouseWheel>", on_wheel)
 
             b_hs = GlassHoldButton(
                 row, text="Hold Stop",
@@ -2849,11 +3000,11 @@ class SongzaAltsApp:
 
             b_ed = GlassMiniButton(
                 row, "✎", lambda fav_id=fid, fav_name=name: self._open_team_picker(fav_id, fav_name),
-                parent_bg=self.GLASS, fill_idle="#262C3C", fill_hover="#363F56",
-                border_idle="#3C455C", text_color="#C9D2E8", width=23, height=22, radius=7, font_size=8,
+                parent_bg=self.GLASS, fill_idle="#222A3A", fill_hover="#2E384D",
+                border_idle="#364259", text_color="#E2E8F0", width=24, height=22, radius=7, font_size=8,
             )
             b_ed.pack(side="right", padx=(3, 0))
-            self.tip.attach(b_ed, f"Choose which accounts belong to {name}.")
+            self.tip.attach(b_ed, f"Edit accounts assigned to {name}.")
 
             if has_drop:
                 b_rc = GlassMiniButton(
@@ -2863,101 +3014,266 @@ class SongzaAltsApp:
                     border_idle="#FBBF24", text_color="#FFFFFF", width=25, height=22, radius=7, font_size=9,
                 )
                 b_rc.pack(side="right")
-                self.tip.attach(b_rc, f"Reconnect ONLY the dropped account(s) in {name} (auto-fixes 4s crash).")
+                self.tip.attach(b_rc, f"Reconnect ONLY the dropped account(s) in {name}.")
             else:
                 b_pl = GlassMiniButton(
                     row, "▶",
                     lambda fav_id=fid, fav_name=name: self._run_action(f"Launching {fav_name}…", self._act_launch_fav, fav_id, fav_name),
-                    parent_bg=self.GLASS, fill_idle=self.IOS_BLUE, fill_hover="#3399FF",
-                    border_idle="#4DA6FF", text_color="#FFFFFF", width=25, height=22, radius=7, font_size=8,
+                    parent_bg=self.GLASS, fill_idle=self.IOS_BLUE, fill_hover="#3B82F6",
+                    border_idle="#60A5FA", text_color="#FFFFFF", width=25, height=22, radius=7, font_size=8,
                 )
                 b_pl.pack(side="right")
-                self.tip.attach(b_pl, f"Launch {name} now using your saved FPS Limit.")
+                self.tip.attach(b_pl, f"Launch {name} using your saved FPS Limit.")
 
+        bind_mousewheel_tree(inner, on_wheel)
         self._update_queue_button_label()
 
     def _open_team_picker(self, fav_id: int, fav_name: str) -> None:
+        # Close any previously open team picker popup so windows don't stack
+        prev_win = getattr(self, "_team_picker_win", None)
+        if prev_win is not None:
+            try:
+                if prev_win.winfo_exists():
+                    prev_win.destroy()
+            except Exception:
+                pass
+
         win = tk.Toplevel(self.root)
+        self._team_picker_win = win
         win.overrideredirect(True)
         win.attributes("-topmost", True)
-        win.attributes("-alpha", 0.94)
+        win.attributes("-alpha", 0.96)
         win.configure(bg=self.OUTER_BORDER)
 
-        px = max(12, self.root.winfo_x() - 252)
-        py = max(12, self.root.winfo_y())
-        win.geometry(f"242x360+{px}+{py}")
+        pw, ph = 272, 410
+        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        rx, ry = self.root.winfo_x(), self.root.winfo_y()
+        px = rx - pw - 10 if rx - pw - 10 >= 8 else min(sw - pw - 8, rx + self.root.winfo_width() + 10)
+        py = max(10, min(ry, sh - ph - 10))
+        win.geometry(f"{pw}x{ph}+{px}+{py}")
         win.after(30, lambda: apply_win11_glass(win))
 
         shell = tk.Frame(win, bg=self.BG, padx=10, pady=9)
         shell.pack(fill="both", expand=True, padx=1, pady=1)
 
+        # 1. Header (Draggable) + Selected counter
         hdr = tk.Frame(shell, bg=self.BG, cursor="fleur")
-        hdr.pack(fill="x", pady=(0, 6))
-        title_l = tk.Label(hdr, text=f"{fav_name} Accounts", fg=self.TEXT, bg=self.BG, font=("Segoe UI Semibold", 9), cursor="fleur")
-        title_l.pack(side="left")
+        hdr.pack(side="top", fill="x", pady=(0, 6))
+        hdr_left = tk.Frame(hdr, bg=self.BG, cursor="fleur")
+        hdr_left.pack(side="left", fill="x", expand=True)
+        title_l = tk.Label(hdr_left, text=f"{fav_name} Accounts", fg=self.TEXT, bg=self.BG, font=("Segoe UI Semibold", 9), anchor="w", cursor="fleur")
+        title_l.pack(fill="x")
+        count_l = tk.Label(hdr_left, text="0 / 0 selected", fg=self.IOS_SKY, bg=self.BG, font=("Segoe UI", 8), anchor="w", cursor="fleur")
+        count_l.pack(fill="x")
+
         x_btn = self._hdr_btn(hdr, "×", win.destroy, hover_fg=self.IOS_ROSE)
-        x_btn.pack(side="right")
+        x_btn.pack(side="right", anchor="n")
 
         drag = {"x": 0, "y": 0}
-        for w in (hdr, title_l):
+        for w in (hdr, hdr_left, title_l, count_l):
             w.bind("<ButtonPress-1>", lambda e: drag.update(x=e.x_root - win.winfo_x(), y=e.y_root - win.winfo_y()))
             w.bind("<B1-Motion>", lambda e: win.geometry(f"+{e.x_root - drag['x']}+{e.y_root - drag['y']}"))
 
-        search_var = tk.StringVar()
-        tk.Entry(
-            shell, textvariable=search_var, bg=self.GLASS, fg=self.TEXT,
-            insertbackground=self.IOS_SKY, relief="flat", highlightthickness=1,
-            highlightbackground=self.GLASS_BORDER, highlightcolor=self.IOS_SKY, font=("Segoe UI", 8),
-        ).pack(fill="x", ipady=3, pady=(0, 6))
-
-        list_wrap = tk.Frame(shell, bg=self.GLASS_BORDER, padx=1, pady=1)
-        list_wrap.pack(fill="both", expand=True)
-        list_canvas = tk.Canvas(list_wrap, bg=self.GLASS, highlightthickness=0)
-        list_canvas.pack(fill="both", expand=True)
-        inner = tk.Frame(list_canvas, bg=self.GLASS)
-        wid = list_canvas.create_window((0, 0), window=inner, anchor="nw")
-        inner.bind("<Configure>", lambda _e: list_canvas.configure(scrollregion=list_canvas.bbox("all")))
-        list_canvas.bind("<Configure>", lambda e: list_canvas.itemconfigure(wid, width=e.width))
-        list_canvas.bind("<MouseWheel>", lambda e: list_canvas.yview_scroll(int(-1 * (e.delta / 120)), "units"))
-
-        current = set(self.team_accounts.get(str(fav_id), []))
-        vars_map: dict[int, tk.BooleanVar] = {
-            int(a["id"]): tk.BooleanVar(value=(int(a["id"]) in current)) for a in self.accounts
-        }
-
-        def render_list(*_args):
-            for ch in inner.winfo_children():
-                ch.destroy()
-            q = search_var.get().strip().lower()
-            for acc in self.accounts:
-                aid = int(acc["id"])
-                uname = str(acc.get("username", f"#{aid}"))
-                if q and q not in uname.lower():
-                    continue
-                tk.Checkbutton(
-                    inner, text=f" {uname}", variable=vars_map[aid],
-                    bg=self.GLASS, fg=self.TEXT, selectcolor="#13151C",
-                    activebackground=self.GLASS, activeforeground=self.IOS_SKY,
-                    font=("Segoe UI", 8), anchor="w",
-                ).pack(fill="x", padx=6, pady=1)
-
-        search_var.trace_add("write", render_list)
-        render_list()
+        # 2. Pack Bottom Save Button FIRST so expanding account list can NEVER push/cut it off!
+        vars_map: dict[int, tk.BooleanVar] = {}
+        initial_selected = set(int(x) for x in self.team_accounts.get(str(fav_id), []))
 
         def save_and_close():
             chosen = [aid for aid, v in vars_map.items() if v.get()]
             self.team_accounts[str(fav_id)] = chosen
             self._save_team_map()
-            self._set_toast(f"Saved {len(chosen)} accts ({fav_name})", self.IOS_GREEN)
+            self._set_toast(f"Saved {len(chosen)} accts → {fav_name}", self.IOS_GREEN)
             if self.active_tab == 1:
                 self._rebuild_teams_grid()
+            if self.badges_enabled:
+                self.root.after(40, self._refresh_badges_now)
             win.destroy()
 
+        footer = tk.Frame(shell, bg=self.BG)
+        footer.pack(side="bottom", fill="x", pady=(8, 0))
         GlassPillAction(
-            shell, "✓", "Save Team", "", save_and_close,
-            parent_bg=self.BG, fill_idle=self.IOS_BLUE, fill_hover="#3399FF",
-            border_idle="#4DA6FF", border_hover="#80C1FF", accent="#FFFFFF", height=32,
-        ).pack(fill="x", pady=(7, 0))
+            footer, "✓", "Save Team", "", save_and_close,
+            parent_bg=self.BG, fill_idle=self.IOS_BLUE, fill_hover="#3B82F6",
+            border_idle="#60A5FA", border_hover="#93C5FD", accent="#FFFFFF", height=34,
+        ).pack(fill="x")
+
+        # 3. Search + All / Clear Toolbar
+        tool_row = tk.Frame(shell, bg=self.BG)
+        tool_row.pack(side="top", fill="x", pady=(0, 6))
+
+        search_var = tk.StringVar()
+        s_entry = tk.Entry(
+            tool_row, textvariable=search_var, bg=self.GLASS, fg=self.TEXT,
+            insertbackground=self.IOS_SKY, relief="flat", highlightthickness=1,
+            highlightbackground=self.GLASS_BORDER, highlightcolor=self.IOS_SKY, font=("Segoe UI", 8),
+        )
+        s_entry.pack(side="left", fill="x", expand=True, ipady=3, padx=(0, 5))
+        self.tip.attach(s_entry, "Type to filter accounts by username.")
+
+        # 4. Scrollable Account List with SlimScrollbar + full recursive mousewheel support!
+        list_wrap = tk.Frame(shell, bg=self.GLASS_BORDER, padx=1, pady=1)
+        list_wrap.pack(side="top", fill="both", expand=True)
+        list_box = tk.Frame(list_wrap, bg="#0B0E14", padx=3, pady=3)
+        list_box.pack(fill="both", expand=True)
+
+        list_canvas = tk.Canvas(list_box, bg="#0B0E14", highlightthickness=0)
+        vbar = SlimScrollbar(list_box, command=list_canvas.yview, bg_color="#0B0E14", width=7)
+        list_canvas.configure(yscrollcommand=vbar.set)
+        vbar.pack(side="right", fill="y", padx=(3, 0))
+        list_canvas.pack(side="left", fill="both", expand=True)
+
+        inner = tk.Frame(list_canvas, bg="#0B0E14")
+        wid = list_canvas.create_window((0, 0), window=inner, anchor="nw")
+        inner.bind("<Configure>", lambda _e: list_canvas.configure(scrollregion=list_canvas.bbox("all")))
+        list_canvas.bind("<Configure>", lambda e: list_canvas.itemconfigure(wid, width=e.width))
+
+        def on_picker_wheel(e):
+            if inner.winfo_reqheight() > list_canvas.winfo_height() + 2:
+                list_canvas.yview_scroll(int(-1 * (e.delta / 120)), "units")
+            return "break"
+
+        list_canvas.bind("<MouseWheel>", on_picker_wheel)
+
+        def update_counter():
+            if not win.winfo_exists():
+                return
+            sel = sum(1 for v in vars_map.values() if v.get())
+            tot = len(vars_map)
+            count_l.configure(text=f"{sel} / {tot} accounts selected")
+
+        def sync_vars_from_accounts(accts_list: list[dict]) -> None:
+            for a in accts_list:
+                if a.get("id") is None:
+                    continue
+                aid = int(a["id"])
+                if aid not in vars_map:
+                    vars_map[aid] = tk.BooleanVar(value=(aid in initial_selected))
+
+        sync_vars_from_accounts(self.accounts)
+
+        def set_filtered_selection(state: bool) -> None:
+            q = search_var.get().strip().lower()
+            for acc in self.accounts:
+                if acc.get("id") is None:
+                    continue
+                aid = int(acc["id"])
+                uname = str(acc.get("username", f"#{aid}"))
+                disp = str(acc.get("displayName") or "")
+                if q and (q not in uname.lower()) and (q not in disp.lower()):
+                    continue
+                if aid in vars_map:
+                    vars_map[aid].set(state)
+            render_list()
+
+        b_clr = GlassMiniButton(
+            tool_row, "Clear", lambda: set_filtered_selection(False),
+            parent_bg=self.BG, fill_idle="#222A3A", fill_hover="#2E384D",
+            border_idle="#364259", text_color=self.MUTED, width=40, height=24, radius=7, font_size=7,
+        )
+        b_clr.pack(side="right")
+
+        b_all = GlassMiniButton(
+            tool_row, "All", lambda: set_filtered_selection(True),
+            parent_bg=self.BG, fill_idle="#222A3A", fill_hover="#2E384D",
+            border_idle="#364259", text_color=self.IOS_SKY, width=34, height=24, radius=7, font_size=7,
+        )
+        b_all.pack(side="right", padx=(0, 3))
+
+        # Sort checked accounts at open time to top, then natural username sort (XayahEgg1, XayahEgg2, ..., XayahEgg12)
+        pinned_top = set(initial_selected)
+
+        def render_list(*_args):
+            if not win.winfo_exists():
+                return
+            for ch in inner.winfo_children():
+                ch.destroy()
+            sync_vars_from_accounts(self.accounts)
+            q = search_var.get().strip().lower()
+
+            ordered_accts = sorted(
+                [a for a in self.accounts if a.get("id") is not None],
+                key=lambda a: (0 if int(a["id"]) in pinned_top else 1, natural_sort_key(a.get("username", ""))),
+            )
+
+            shown_rows = 0
+            for acc in ordered_accts:
+                aid = int(acc["id"])
+                uname = str(acc.get("username", f"#{aid}"))
+                disp = str(acc.get("displayName") or "")
+                status = str(acc.get("status") or "valid").lower()
+                if q and (q not in uname.lower()) and (q not in disp.lower()):
+                    continue
+                shown_rows += 1
+                var = vars_map[aid]
+                is_sel = bool(var.get())
+                row_bg = "#172235" if is_sel else "#121722"
+
+                rf = tk.Frame(inner, bg=row_bg, padx=6, pady=3, cursor="hand2")
+                rf.pack(fill="x", pady=1)
+
+                cb = tk.Checkbutton(
+                    rf, variable=var, bg=row_bg, activebackground=row_bg,
+                    selectcolor="#0B0E14", fg=self.IOS_SKY, activeforeground=self.IOS_SKY,
+                    bd=0, highlightthickness=0, padx=0, pady=0, cursor="hand2",
+                )
+                cb.pack(side="left", padx=(0, 5))
+
+                ul = tk.Label(
+                    rf, text=uname, fg=self.TEXT if status == "valid" else self.IOS_AMBER,
+                    bg=row_bg, font=("Segoe UI Semibold" if is_sel else "Segoe UI", 8), anchor="w", cursor="hand2",
+                )
+                ul.pack(side="left", fill="x", expand=True)
+
+                tag_l = None
+                if status != "valid":
+                    tag_l = tk.Label(rf, text="LOCKED", fg=self.IOS_ROSE, bg="#2C161B", font=("Segoe UI Semibold", 6), padx=4, pady=0)
+                    tag_l.pack(side="right")
+
+                def _refresh_row_style(v=var, f=rf, c=cb, l=ul, st=status):
+                    on = bool(v.get())
+                    bg_c = "#172235" if on else "#121722"
+                    f.configure(bg=bg_c)
+                    c.configure(bg=bg_c, activebackground=bg_c)
+                    l.configure(bg=bg_c, font=("Segoe UI Semibold" if on else "Segoe UI", 8))
+                    update_counter()
+
+                cb.configure(command=_refresh_row_style)
+
+                def _toggle_row(_e=None, v=var, fn=_refresh_row_style):
+                    v.set(not v.get())
+                    fn()
+
+                for w in (rf, ul) + ((tag_l,) if tag_l else ()):
+                    w.bind("<Button-1>", _toggle_row)
+                for w in (rf, cb, ul) + ((tag_l,) if tag_l else ()):
+                    w.bind("<Enter>", lambda _e, f=rf, c=cb, l=ul: (f.configure(bg="#1E293B"), c.configure(bg="#1E293B"), l.configure(bg="#1E293B")))
+                    w.bind("<Leave>", lambda _e, fn=_refresh_row_style: fn())
+
+            if shown_rows == 0:
+                msg = "No matching accounts" if self.accounts else "Loading accounts from RoALT…"
+                tk.Label(inner, text=msg, fg=self.MUTED, bg="#0B0E14", font=("Segoe UI", 8), pady=14).pack(fill="x")
+
+            bind_mousewheel_tree(inner, on_picker_wheel)
+            inner.update_idletasks()
+            list_canvas.configure(scrollregion=list_canvas.bbox("all"))
+            update_counter()
+
+        search_var.trace_add("write", render_list)
+        render_list()
+
+        # Live background sync from RoALT so newly added accounts always appear immediately!
+        def _fetch_fresh_accounts():
+            try:
+                data = self.mcp.call_tool("status", {})
+                if isinstance(data, list) and data:
+                    fresh = data[0].get("data", {}).get("accounts", [])
+                    if isinstance(fresh, list) and fresh:
+                        self.accounts = fresh
+                        self.root.after(0, render_list)
+            except Exception:
+                pass
+
+        threading.Thread(target=_fetch_fresh_accounts, daemon=True).start()
 
     # ==================== TUNING & MCP ACTIONS ====================
 
@@ -3238,16 +3554,41 @@ class SongzaAltsApp:
         if not btns:
             return
         styles = {
-            "ultra": ("Ultra", self.IOS_BLUE, "#3399FF", "#4DA6FF", "#FFFFFF"),
-            "fast": ("Fast", "#1F7A3E", "#289C50", "#30D158", "#FFFFFF"),
-            "turbo": ("Turbo", "#B45309", "#D97706", "#F59E0B", "#FFFFFF"),
+            "ultra": ("Ultra", self.IOS_BLUE, "#3B82F6", "#60A5FA"),
+            "fast": ("Fast", "#15803D", "#16A34A", "#22C55E"),
+            "turbo": ("Turbo", "#B45309", "#D97706", "#F59E0B"),
+        }
+        hints = {
+            "ultra": "Ultra: Max CPU & RAM save (best for AFK 30–70+ alts)",
+            "fast": "Fast: Stays awake off-screen (smooth banner pulls + low CPU)",
+            "turbo": "Turbo: Full game speed while hidden (no CPU limit)",
         }
         for mkey, btn in btns.items():
-            lbl, fi, fh, bi, _tc = styles[mkey]
+            lbl, fi, fh, bi = styles[mkey]
             if mkey == self.headless_mode:
-                btn.set_text(lbl, fill_idle=fi, fill_hover=fh, border_idle=bi)
+                btn.set_text(lbl, fill_idle=fi, fill_hover=fh, border_idle=bi, text_color="#FFFFFF")
             else:
-                btn.set_text(lbl, fill_idle="#252B3B", fill_hover="#333C54", border_idle="#3C4660")
+                btn.set_text(lbl, fill_idle="#222A3A", fill_hover="#2E384D", border_idle="#364259", text_color=self.MUTED)
+        hint_lbl = getattr(self, "headless_mode_hint", None)
+        if hint_lbl:
+            hint_lbl.configure(text=hints.get(self.headless_mode, ""))
+
+    def _sync_roalt_limits_for_headless_mode(self) -> None:
+        """Prevent RoALT's CPU cap from throttling clients when Headless Turbo mode is active."""
+        try:
+            if self.headless_enabled and self.headless_mode == "turbo":
+                self._for_each_ingame(
+                    "set_limits",
+                    lambda iid: {"id": iid, "limits": {"cpuCap": None, "eco": False, "trimEveryMin": 10}},
+                )
+            elif self.custom_cpu_cap is not None:
+                cap = self.custom_cpu_cap
+                self._for_each_ingame(
+                    "set_limits",
+                    lambda iid: {"id": iid, "limits": {"cpuCap": cap, "eco": True, "trimEveryMin": 10}},
+                )
+        except Exception:
+            pass
 
     def _act_set_headless_mode(self, mode: str) -> str:
         if mode not in ("ultra", "fast", "turbo"):
@@ -3263,8 +3604,9 @@ class SongzaAltsApp:
         ]
         if hidden_items:
             self._batch_hide_headless(hidden_items)
+        self._sync_roalt_limits_for_headless_mode()
         self._headless_wake_evt.set()
-        return f"Headless: {self._headless_mode_tag()} ({len(hidden_items)} hidden)"
+        return f"Headless mode: {self._headless_mode_tag()} ({len(hidden_items)} hidden)"
 
     def _schedule_staggered_ram_trim(self, pids: list[int], initial_delay: float = 1.6) -> None:
         """Defer & stagger Working Set trims (35ms/PID) so hiding 26-70 clients never causes a page-fault CPU spike."""
@@ -3468,45 +3810,30 @@ class SongzaAltsApp:
             self.headless_toggle_tuning.set_state(on)
 
     def _act_toggle_headless(self) -> str:
-        target = not self.headless_enabled
-        self.headless_enabled = target
-        self._save_settings()
-        self.root.after(0, self._sync_headless_toggles_ui)
-
-        wins = self._collect_roblox_windows_detailed()
-        if target:
-            self._micro_grid_active = False
-            self._headless_manual_shown.clear()
-            count = self._batch_hide_headless([(h, p) for h, p, _t in wins])
-            self._headless_wake_evt.set()
-            return f"Headless ON ({count}/{len(wins)} • {self._headless_mode_tag()})"
-        else:
-            self._headless_manual_shown.clear()
-            u32 = ctypes.windll.user32
-            to_show = [(h, p) for h, p, _t in wins if h in self._headless_hwnds or not u32.IsWindowVisible(h)]
-            count = self._batch_show_headless(to_show, manual=False, will_tile=True)
-            self._headless_wake_evt.set()
-            if count > 0:
-                time.sleep(0.15)
-                try:
-                    self._act_tile(True)
-                except Exception:
-                    pass
-            if self.badges_enabled:
-                self.root.after(80, self._refresh_badges_now)
-            return f"Headless OFF (shown & aligned {count})"
+        if not self.headless_enabled:
+            return self._act_headless_hide_all()
+        return self._act_headless_show_all()
 
     def _act_headless_hide_all(self) -> str:
+        self.headless_enabled = True
+        self._save_settings()
+        self.root.after(0, self._sync_headless_toggles_ui)
         self._micro_grid_active = False
         self._headless_manual_shown.clear()
         wins = self._collect_roblox_windows_detailed()
         hidden = self._batch_hide_headless([(h, p) for h, p, _t in wins])
+        self._sync_roalt_limits_for_headless_mode()
         self._headless_wake_evt.set()
-        return f"Headless hid {hidden}/{len(wins)} ({self._headless_mode_tag()})"
+        return f"Headless ON ({hidden}/{len(wins)} hidden • {self._headless_mode_tag()})"
 
     def _act_headless_show_all(self) -> str:
+        self.headless_enabled = False
+        self._save_settings()
+        self.root.after(0, self._sync_headless_toggles_ui)
+        self._headless_manual_shown.clear()
         wins = self._collect_roblox_windows_detailed()
-        shown = self._batch_show_headless([(h, p) for h, p, _t in wins], manual=self.headless_enabled, will_tile=True)
+        shown = self._batch_show_headless([(h, p) for h, p, _t in wins], manual=False, will_tile=True)
+        self._sync_roalt_limits_for_headless_mode()
         self._headless_wake_evt.set()
         if shown > 0:
             time.sleep(0.15)
@@ -3516,7 +3843,7 @@ class SongzaAltsApp:
                 pass
         if self.badges_enabled:
             self.root.after(80, self._refresh_badges_now)
-        return f"Shown & aligned {shown}/{len(wins)}"
+        return f"Headless OFF (shown & aligned {shown})"
 
     def _act_toggle_single_headless(self, hwnd: int, pid: int, label: str) -> str:
         u32 = ctypes.windll.user32
@@ -3641,26 +3968,26 @@ class SongzaAltsApp:
         if getattr(self, "headless_ctrl_sub", None):
             mtag = self._headless_mode_tag()
             if self.headless_enabled:
-                txt = f"{hidden_cnt}/{total} hidden • {mtag}" if total else f"Auto-scan {self.headless_scan_interval}s • {mtag}"
+                txt = f"ON ({mtag}) • {hidden_cnt}/{total} hidden" if total else f"ON ({mtag}) • Waiting for clients"
                 col = self.IOS_SKY if hidden_cnt else self.IOS_GREEN
             elif hidden_cnt > 0:
-                txt = f"{hidden_cnt}/{total} hidden • {mtag}"
+                txt = f"Manual • {hidden_cnt}/{total} hidden ({mtag})"
                 col = self.IOS_SKY
             else:
-                txt = f"Off • {total} client{'s' if total != 1 else ''}"
+                txt = f"OFF • {total} window{'s' if total != 1 else ''} visible"
                 col = self.MUTED
             self.headless_ctrl_sub.configure(text=txt, fg=col)
 
         if getattr(self, "headless_tuning_sub", None):
             mtag = self._headless_mode_tag()
             if self.headless_enabled:
-                t_txt = f"{mtag} ({self.headless_scan_interval}s) • {hidden_cnt}/{total} hidden"
+                t_txt = f"ON ({mtag}) • {hidden_cnt}/{total} hidden • Auto-scan {self.headless_scan_interval}s"
                 t_col = self.IOS_SKY if hidden_cnt else self.IOS_GREEN
             elif hidden_cnt > 0:
-                t_txt = f"Manual • {hidden_cnt}/{total} hidden • {mtag}"
+                t_txt = f"Manual • {hidden_cnt}/{total} hidden • Click any account below"
                 t_col = self.IOS_SKY
             else:
-                t_txt = "Ultra=lowest CPU • Fast/Turbo=fast banner pulls"
+                t_txt = "OFF • Click toggle to auto-hide, or click an account below"
                 t_col = self.MUTED
             self.headless_tuning_sub.configure(text=t_txt, fg=t_col)
 
@@ -3674,32 +4001,32 @@ class SongzaAltsApp:
             ch.destroy()
 
         if not rows:
-            lbl = tk.Label(host, text="No Roblox clients running", fg=self.MUTED, bg="#0D1017", font=("Segoe UI", 8), pady=12)
+            lbl = tk.Label(host, text="No Roblox clients running", fg=self.MUTED, bg="#0B0E14", font=("Segoe UI", 8), pady=10)
             lbl.pack(fill="x")
             if self._headless_wheel_fn:
                 lbl.bind("<MouseWheel>", self._headless_wheel_fn, add="+")
         else:
             for hwnd, pid, label, is_hidden in rows:
-                row_f = tk.Frame(host, bg="#141824", padx=7, pady=4, cursor="hand2")
+                row_f = tk.Frame(host, bg="#131824", padx=8, pady=4, cursor="hand2")
                 row_f.pack(fill="x", pady=1)
 
-                dot_col = self.IOS_SKY if is_hidden else self.IOS_ROSE
-                dot = tk.Label(row_f, text="●", fg=dot_col, bg="#141824", font=("Segoe UI", 7), cursor="hand2")
-                dot.pack(side="left", padx=(0, 5))
+                dot_col = self.IOS_SKY if is_hidden else self.IOS_GREEN
+                dot = tk.Label(row_f, text="●", fg=dot_col, bg="#131824", font=("Segoe UI", 7), cursor="hand2")
+                dot.pack(side="left", padx=(0, 6))
 
-                name_l = tk.Label(row_f, text=label, fg=self.TEXT, bg="#141824", font=("Segoe UI Semibold", 8), anchor="w", cursor="hand2")
+                name_l = tk.Label(row_f, text=label, fg=self.TEXT, bg="#131824", font=("Segoe UI Semibold", 8), anchor="w", cursor="hand2")
                 name_l.pack(side="left", fill="x", expand=True)
 
-                st_txt = "hidden" if is_hidden else "shown"
-                st_fg = self.IOS_SKY if is_hidden else self.IOS_ROSE
-                st_bg = "#13293D" if is_hidden else "#331A20"
-                pill = tk.Label(row_f, text=st_txt, fg=st_fg, bg=st_bg, font=("Segoe UI Semibold", 7), padx=6, pady=1, cursor="hand2")
+                st_txt = "Hidden" if is_hidden else "Visible"
+                st_fg = self.IOS_SKY if is_hidden else self.IOS_GREEN
+                st_bg = "#12283C" if is_hidden else "#132E21"
+                pill = tk.Label(row_f, text=st_txt, fg=st_fg, bg=st_bg, font=("Segoe UI Semibold", 7), padx=7, pady=1, cursor="hand2")
                 pill.pack(side="right")
 
                 def _bind_row(w: tk.Widget, h=hwnd, p=pid, lb=label, rf=row_f, d=dot, nl=name_l) -> None:
                     w.bind("<Button-1>", lambda _e: self._run_action(f"Toggling {lb}…", self._act_toggle_single_headless, h, p, lb))
-                    w.bind("<Enter>", lambda _e: (rf.configure(bg="#1C2233"), d.configure(bg="#1C2233"), nl.configure(bg="#1C2233")))
-                    w.bind("<Leave>", lambda _e: (rf.configure(bg="#141824"), d.configure(bg="#141824"), nl.configure(bg="#141824")))
+                    w.bind("<Enter>", lambda _e: (rf.configure(bg="#1B2334"), d.configure(bg="#1B2334"), nl.configure(bg="#1B2334")))
+                    w.bind("<Leave>", lambda _e: (rf.configure(bg="#131824"), d.configure(bg="#131824"), nl.configure(bg="#131824")))
                     if self._headless_wheel_fn:
                         w.bind("<MouseWheel>", self._headless_wheel_fn, add="+")
 
@@ -3959,11 +4286,33 @@ class SongzaAltsApp:
             pass
 
     def _act_tile(self, micro: bool) -> str:
+        # If user explicitly tiles windows while Headless is ON (or windows are hidden/minimized), unhide cleanly first so they never fight!
+        u32_pre = ctypes.windll.user32
+        wins_pre = self._collect_roblox_windows_detailed()
+        if self.headless_enabled or self._headless_hwnds:
+            self.headless_enabled = False
+            self._save_settings()
+            self.root.after(0, self._sync_headless_toggles_ui)
+            self._headless_manual_shown.clear()
+            to_show = [(h, p) for h, p, _t in wins_pre if h in self._headless_hwnds or not u32_pre.IsWindowVisible(h) or u32_pre.IsIconic(h)]
+            if to_show:
+                self._batch_show_headless(to_show, manual=False, will_tile=True)
+                time.sleep(0.15)
+            self._sync_roalt_limits_for_headless_mode()
+            self._headless_wake_evt.set()
+        else:
+            for h, _p, _t in wins_pre:
+                if u32_pre.IsIconic(h):
+                    u32_pre.ShowWindowAsync(h, 9)
+
         tiled = 0
         if not micro:
             self._micro_grid_active = False
-            res = self.mcp.call_tool("tile_windows", {"micro": False})
-            tiled = res.get("tiled") if isinstance(res, dict) else 0
+            try:
+                res = self.mcp.call_tool("tile_windows", {"micro": False})
+                tiled = res.get("tiled") if isinstance(res, dict) else 0
+            except Exception:
+                tiled = 0
 
         if not self.accounts or not self.favourites:
             try:
@@ -4258,16 +4607,10 @@ class SongzaAltsApp:
         return len(wins)
 
     def _act_window(self, what: str) -> str:
-        if what == "minimize" and self.headless_enabled:
+        # Unified with Headless Mode so Hide All & Show All never fight or confuse state!
+        if what == "minimize":
             return self._act_headless_hide_all()
-        ok, _ = self._for_each_ingame("show_window", lambda iid: {"id": iid, "what": what})
-        w32 = self._win32_roblox_windows(what)
-        self.root.after(60, lambda: (
-            self.root.attributes("-topmost", True),
-            self._refresh_badges_now() if self.badges_enabled else None,
-        ))
-        total = max(ok, w32)
-        return f"{'Hidden' if what == 'minimize' else 'Shown'} {total} windows"
+        return self._act_headless_show_all()
 
     def _act_play_again(self) -> str:
         res = self.mcp.call_tool("retry_relaunch", {})
@@ -4670,9 +5013,9 @@ class SongzaAltsApp:
         self._next_keepalive_ts = time.monotonic() + self._keepalive_interval_s
         self.root.after(0, lambda: (
             self.afk_toggle.set_state(True),
-            self.afk_sub.configure(text=f"Dual Guard 2x • {hit}/{total} {mode_lbl}", fg=self.IOS_GREEN),
+            self.afk_sub.configure(text=f"Active • {hit}/{total} clients protected", fg=self.IOS_GREEN),
         ))
-        return f"No-Sleep AFK ({cap}% • {ok} inGame • {hit}/{total} {mode_lbl})"
+        return f"AFK Farm ON ({cap}% CPU • {hit}/{total} active)"
 
     def _act_toggle_afk(self) -> str:
         target = not self.anti_afk_enabled
@@ -4684,11 +5027,11 @@ class SongzaAltsApp:
         self.root.after(0, lambda: (
             self.afk_toggle.set_state(target),
             self.afk_sub.configure(
-                text="RoALT + 4m 2x F13/silent" if target else "Paused on inGame clients",
+                text="Active • Next check in 1m 30s" if target else "Off • Idle kick protection paused",
                 fg=self.IOS_GREEN if target else self.MUTED,
             ),
         ))
-        return f"Anti-AFK {'ON' if target else 'OFF'} ({ok} inGame)"
+        return f"Anti-AFK {'ON' if target else 'OFF'} ({ok} in-game)"
 
     # ==================== TRIPLE-GUARD ANTI-AFK ENGINE ====================
 
@@ -4964,22 +5307,23 @@ class SongzaAltsApp:
         cap_pct = self._headless_target_cpu_cap()
         with self._headless_pulse_lock:
             self._pulsing_hwnd = hwnd
-            was_hidden = not u32.IsWindowVisible(hwnd)
+            was_hidden = (not u32.IsWindowVisible(hwnd)) or bool(u32.IsIconic(hwnd))
+            is_hl = was_hidden or (hwnd in self._headless_hwnds)
             lifted_perf = False
             try:
+                if is_hl and pid:
+                    self._headless_limiter.set_cap(pid, None)
+                    _set_process_headless_perf(pid, enable=False, trim_ram=False)
+                    lifted_perf = True
                 if was_hidden:
-                    if pid:
-                        self._headless_limiter.set_cap(pid, None)
-                        _set_process_headless_perf(pid, enable=False, trim_ram=False)
-                        lifted_perf = True
                     u32.ShowWindow(hwnd, 9 if u32.IsIconic(hwnd) else 5)
                     u32.PostMessageW(hwnd, 0x0000, 0, 0)  # WM_NULL pump nudge
                     time.sleep(0.32)  # Extra wake grace so <2 FPS sleeping headless clients resume ticking frames
-                if not self._force_focus_hwnd(hwnd, timeout_s=max(focus_to, 0.30 if was_hidden else focus_to), allow_slow=was_hidden):
+                if not self._force_focus_hwnd(hwnd, timeout_s=max(focus_to, 0.30 if is_hl else focus_to), allow_slow=is_hl):
                     return False
                 time.sleep(0.04)
-                eff_hold1 = max(f13_hold, 0.45) if was_hidden else f13_hold
-                eff_hold2 = max(confirm_hold, 0.18) if was_hidden else confirm_hold
+                eff_hold1 = max(f13_hold, 0.45) if is_hl else f13_hold
+                eff_hold2 = max(confirm_hold, 0.18) if is_hl else confirm_hold
                 ok1 = self._send_os_f13_tap(hold_s=eff_hold1)
                 time.sleep(0.05)
                 ok2 = self._send_os_f13_tap(hold_s=eff_hold2)
@@ -4988,13 +5332,13 @@ class SongzaAltsApp:
                 return ok1 and ok2
             finally:
                 try:
-                    still_headless = was_hidden and (
+                    still_headless = (
                         hwnd in self._headless_hwnds
                         or (self.headless_enabled and hwnd not in self._headless_manual_shown)
                     )
                     if still_headless and hwnd in self._headless_cloaked:
                         self._apply_headless_perf_for_mode(pid)
-                    elif still_headless:
+                    elif was_hidden and still_headless:
                         self._apply_headless_perf_for_mode(pid)
                         if self.headless_mode == "ultra":
                             u32.ShowWindow(hwnd, 6)  # SW_MINIMIZE -> native Roblox throttle
@@ -5099,7 +5443,7 @@ class SongzaAltsApp:
                     if orig_fg and u32.IsWindow(orig_fg):
                         self._force_focus_hwnd(orig_fg, timeout_s=0.12)
 
-            is_hidden = (not u32.IsWindowVisible(hwnd)) or (hwnd in self._headless_hwnds)
+            is_hidden = (not u32.IsWindowVisible(hwnd)) or bool(u32.IsIconic(hwnd)) or (hwnd in self._headless_hwnds)
             if is_hidden:
                 headless_cnt += 1
 
@@ -5132,7 +5476,7 @@ class SongzaAltsApp:
                 cur_pos = self._get_cursor_pos()
                 if abs(cur_pos[0] - start_cursor[0]) > 14 or abs(cur_pos[1] - start_cursor[1]) > 14:
                     do_real = False
-            is_hidden = (not u32.IsWindowVisible(hwnd)) or (hwnd in self._headless_hwnds)
+            is_hidden = (not u32.IsWindowVisible(hwnd)) or bool(u32.IsIconic(hwnd)) or (hwnd in self._headless_hwnds)
             if do_real and self._real_f13_pulse_hwnd(hwnd, pid):
                 real_hits += 1
             elif is_hidden:
@@ -5167,8 +5511,8 @@ class SongzaAltsApp:
     def _act_pulse_now(self) -> str:
         hit, total, mode_lbl = self._pulse_all_roblox_windows(stagger_s=0.12, allow_focus_sweep=True)
         self._next_keepalive_ts = time.monotonic() + self._keepalive_interval_s
-        self._log(f"♥ Manual 2x Keep-Alive: {hit}/{total} hit ({mode_lbl})", "ok" if hit == total else "warn")
-        return f"2x Keep-Alive {hit}/{total} ({mode_lbl})"
+        self._log(f"Anti-AFK manual pulse: {hit}/{total} clients refreshed ({mode_lbl})", "ok" if hit == total else "warn")
+        return f"Anti-AFK refreshed {hit}/{total} clients"
 
     def _start_keepalive_thread(self) -> None:
         def loop():
@@ -5195,8 +5539,8 @@ class SongzaAltsApp:
                 self._next_keepalive_ts = time.monotonic() + self._keepalive_interval_s
                 if total > 0:
                     tag = "ok" if hit == total else "warn"
-                    extra = "" if use_real_f13 else " (PC active — F13 sweep auto-runs once idle 25s)"
-                    self._log(f"♥ Dual-Guard 2x: {hit}/{total} hit [{mode_lbl}]{extra}", tag)
+                    extra = "" if use_real_f13 else " (silent mode while PC is in use)"
+                    self._log(f"Anti-AFK pulse: {hit}/{total} clients active [{mode_lbl}]{extra}", tag)
 
         threading.Thread(target=loop, daemon=True).start()
 
@@ -5206,12 +5550,12 @@ class SongzaAltsApp:
                 rem = max(0, int(self._next_keepalive_ts - time.monotonic()))
                 m, s = divmod(rem, 60)
                 if self._last_pulse_count > 0:
-                    txt = f"Dual Guard 2x • Next {m}m {s:02d}s ({self._last_pulse_count})"
+                    txt = f"Active • Next check in {m}m {s:02d}s ({self._last_pulse_count} ok)"
                 else:
-                    txt = f"Dual Guard 2x • Next {m}m {s:02d}s"
+                    txt = f"Active • Next check in {m}m {s:02d}s"
                 self.afk_sub.configure(text=txt, fg=self.IOS_GREEN)
             else:
-                self.afk_sub.configure(text="Paused on inGame clients", fg=self.MUTED)
+                self.afk_sub.configure(text="Off • Idle kick protection paused", fg=self.MUTED)
         except Exception:
             pass
         finally:
@@ -5399,20 +5743,20 @@ class SongzaAltsApp:
             try:
                 if self.anti_afk_enabled and not inst.get("antiAfk"):
                     self.mcp.call_tool("set_anti_afk", {"id": iid, "enabled": True})
-                if self.custom_cpu_cap is not None:
+                if self.custom_cpu_cap is not None and not (self.headless_enabled and self.headless_mode == "turbo"):
                     self.mcp.call_tool("set_limits", {"id": iid, "limits": {"cpuCap": self.custom_cpu_cap, "eco": True, "trimEveryMin": 10}})
                 self.mcp.call_tool("trim_memory", {"id": iid})
                 tuned += 1
             except Exception:
                 pass
 
-        # 6. Check if any running Roblox windows are minimized so user knows why they aren't visible
+        # 6. Check if any non-headless Roblox windows are minimized so user knows why they aren't visible
         try:
             u32 = ctypes.windll.user32
             min_names = [
                 re.split(r"[\s·\-–—]+", t.strip())[0]
                 for h, t in self._collect_roblox_windows()
-                if u32.IsIconic(h) and t.strip()
+                if u32.IsIconic(h) and (h not in self._headless_hwnds) and t.strip()
             ]
             if min_names:
                 preview = ", ".join(min_names[:3]) + (f" +{len(min_names)-3}" if len(min_names) > 3 else "")
@@ -5519,8 +5863,10 @@ class SongzaAltsApp:
                                 except Exception:
                                     pass
                             # Auto-Sync Tuning CPU Cap % on newly joined / relaunched clients after 20s load grace
+                            # (Skipped while Headless Turbo mode is active so banner pulls stay 100% uncapped!)
                             if (
                                 self.custom_cpu_cap is not None
+                                and not (self.headless_enabled and self.headless_mode == "turbo")
                                 and iid
                                 and (now_m - t_in) >= 20.0
                                 and auto_capped_this_tick < 10
