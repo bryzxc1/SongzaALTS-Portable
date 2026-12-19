@@ -3768,7 +3768,8 @@ class SongzaAltsApp:
                 else:
                     self._headless_manual_shown.discard(hwnd)
                 if pid:
-                    self._headless_limiter.set_cap(pid, None)
+                    keep_cap = self.custom_cpu_cap if self.custom_cpu_cap is not None else None
+                    self._headless_limiter.set_cap(pid, keep_cap)
                     if self.custom_cpu_cap is None:
                         _set_process_headless_perf(pid, enable=False, trim_ram=False)
                 valid.append((hwnd, pid))
@@ -3776,7 +3777,8 @@ class SongzaAltsApp:
             if not valid:
                 return 0
 
-            # Phase 2: Restore taskbar exstyle (if off-screen cloaked) and fire non-blocking ShowWindowAsync!
+            # Phase 2: Restore taskbar exstyle (if off-screen cloaked) and stagger ShowWindowAsync slightly to avoid 26-way DWM spike!
+            stagger_s = 0.018 if len(valid) > 4 else 0.0
             for hwnd, _pid in valid:
                 was_cloaked = hwnd in self._headless_cloaked
                 self._restore_exstyle_if_cloaked(hwnd)
@@ -3787,6 +3789,8 @@ class SongzaAltsApp:
                 if saved and (not will_tile or was_cloaked):
                     sx, sy, cw, ch = saved
                     u32.SetWindowPos(hwnd, 0, sx, sy, cw, ch, 0x0004 | 0x0010 | 0x0400 | 0x4000)
+                if stagger_s:
+                    time.sleep(stagger_s)
         return len(valid)
 
     def _set_hwnd_headless(self, hwnd: int, pid: int, hide: bool, manual: bool = False) -> bool:
@@ -5000,12 +5004,9 @@ class SongzaAltsApp:
         return self._act_live_cpu_cap(None)
 
     def _act_trim_all(self) -> str:
-        ok, _ = self._for_each_ingame("trim_memory", lambda iid: {"id": iid})
-        w32 = 0
-        for _hwnd, pid, _title in self._collect_roblox_windows_detailed():
-            if _trim_process_ram(pid):
-                w32 += 1
-        return f"Freed RAM ({max(ok, w32)} clients)"
+        pids = [p for _h, p, _t in self._collect_roblox_windows_detailed() if p]
+        self._schedule_staggered_ram_trim(pids, initial_delay=0.1)
+        return f"Freeing RAM ({len(pids)} clients, staggered)"
 
     def _act_afk_mode(self) -> str:
         # Respect user's exact Tuning CPU Cap % (supports 1-2% for ultra-low FPS farms!)
@@ -5015,6 +5016,14 @@ class SongzaAltsApp:
             cap = 2 if (0 < self.custom_fps <= 5) else 4
             self.custom_cpu_cap = cap
             self.root.after(0, lambda c=cap: self.cpu_var.set(str(c)))
+
+        # Apply OS hard CPU cap FIRST before touching windows/RoALT so clients never spike to 100%
+        wins = self._collect_roblox_windows_detailed()
+        for _h, p, _t in wins:
+            if p:
+                self._headless_limiter.set_cap(p, cap)
+                _set_process_headless_perf(p, enable=True, trim_ram=False)
+
         insts = self._get_ingame_instances()
         ok = 0
         for inst in insts:
@@ -5025,29 +5034,30 @@ class SongzaAltsApp:
                 self.mcp.call_tool("set_limits", {"id": iid, "limits": {"cpuCap": cap, "eco": True, "trimEveryMin": 10}})
                 if not inst.get("antiAfk"):
                     self.mcp.call_tool("set_anti_afk", {"id": iid, "enabled": True})
-                self.mcp.call_tool("trim_memory", {"id": iid})
                 ok += 1
             except Exception:
                 pass
+
         if self.headless_enabled:
-            # Headless AFK Farm: keep all clients hidden (Eco + RAM trim) and run headless-safe 2x F13 Anti-AFK!
             self._act_headless_hide_all()
         else:
-            # Restore + 10-per-row Micro Grid instead of minimizing so Roblox input pump stays 100% awake!
             self._win32_roblox_windows("restore")
             try:
                 self._act_tile(True)
             except Exception:
                 pass
+            self._schedule_staggered_ram_trim([p for _h, p, _t in wins], initial_delay=1.6)
+
         self.anti_afk_enabled = True
         self._save_settings()
-        hit, total, mode_lbl = self._pulse_all_roblox_windows(stagger_s=0.10, allow_focus_sweep=True)
-        self._next_keepalive_ts = time.monotonic() + self._keepalive_interval_s
+        # Schedule first Anti-AFK pulse cleanly (45s) instead of waking all minimized clients immediately!
+        self._next_keepalive_ts = time.monotonic() + 45.0
+        total_w = len(wins)
         self.root.after(0, lambda: (
             self.afk_toggle.set_state(True),
-            self.afk_sub.configure(text=f"Active • {hit}/{total} clients protected", fg=self.IOS_GREEN),
+            self.afk_sub.configure(text=f"Active • {total_w} clients • Next pulse 45s", fg=self.IOS_GREEN),
         ))
-        return f"AFK Farm ON ({cap}% CPU • {hit}/{total} active)"
+        return f"AFK Farm ON ({cap}% CPU • {total_w} clients)"
 
     def _act_toggle_afk(self) -> str:
         target = not self.anti_afk_enabled
