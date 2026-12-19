@@ -1,0 +1,8 @@
+# Local user state & runtime files (auto-generated on launch)
+songza_settings.json
+songza_teams.json
+songza.pid
+
+# Python cache
+__pycache__/
+*.py[cod]
