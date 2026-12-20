@@ -5347,14 +5347,16 @@ class SongzaAltsApp:
                         if pid:
                             self._headless_limiter.set_cap(pid, None)
                             _set_process_headless_perf(pid, enable=False, trim_ram=False)
-                        if orig_rect is None and not u32.IsIconic(hwnd):
-                            rc = RECT()
-                            if u32.GetWindowRect(hwnd, ctypes.byref(rc)):
-                                orig_rect = (rc.left, rc.top, max(160, rc.right - rc.left), max(120, rc.bottom - rc.top))
-                        ow, oh = (orig_rect[2], orig_rect[3]) if orig_rect else (320, 240)
-                        oy = max(0, orig_rect[1]) if orig_rect else 40
-                        _set_window_normal_rect(hwnd, off_x, oy, ow, oh)
-                        u32.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE (restores off-screen with zero focus steal!)
+                        # Keep current compact size when pulsing — NEVER enlarge the window!
+                        rc = RECT()
+                        cur_w, cur_h = 260, 220
+                        if u32.GetWindowRect(hwnd, ctypes.byref(rc)):
+                            rw, rh = rc.right - rc.left, rc.bottom - rc.top
+                            if rw >= 140 and rh >= 100:
+                                cur_w, cur_h = rw, rh
+                        oy = 40
+                        _set_window_normal_rect(hwnd, off_x, oy, cur_w, cur_h)
+                        u32.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE (zero resize, zero focus steal!)
                     crect = wt.RECT()
                     cx, cy = 80, 60
                     if u32.GetClientRect(hwnd, ctypes.byref(crect)):
@@ -5452,17 +5454,37 @@ class SongzaAltsApp:
             was_hidden = (not u32.IsWindowVisible(hwnd)) or bool(u32.IsIconic(hwnd))
             is_hl = was_hidden or (hwnd in self._headless_hwnds)
             lifted_perf = False
+            # Capture exact current position & size BEFORE pulsing so Anti-AFK NEVER enlarges or resizes the window!
+            pre_rect: Optional[tuple[int, int, int, int]] = None
+            if not was_hidden:
+                rc_pre = wt.RECT()
+                if u32.GetWindowRect(hwnd, ctypes.byref(rc_pre)):
+                    pw, ph = rc_pre.right - rc_pre.left, rc_pre.bottom - rc_pre.top
+                    if pw >= 120 and ph >= 90:
+                        pre_rect = (rc_pre.left, rc_pre.top, pw, ph)
             try:
                 if is_hl and pid:
                     self._headless_limiter.set_cap(pid, None)
                     _set_process_headless_perf(pid, enable=False, trim_ram=False)
                     lifted_perf = True
                 if was_hidden:
-                    u32.ShowWindow(hwnd, 9 if u32.IsIconic(hwnd) else 5)
+                    # Preserve tiled/saved compact size instead of letting SW_RESTORE blow the window up to 816x638!
+                    keep_rc = self._last_tile_layout.get(hwnd) or self._headless_saved_rects.get(hwnd)
+                    if keep_rc:
+                        _set_window_normal_rect(hwnd, keep_rc[0], keep_rc[1], keep_rc[2], keep_rc[3], preserve_show=False)
+                    u32.ShowWindow(hwnd, 4 if not u32.IsIconic(hwnd) else 9)
+                    if keep_rc:
+                        u32.SetWindowPos(hwnd, 0, keep_rc[0], keep_rc[1], keep_rc[2], keep_rc[3], 0x0004 | 0x0010 | 0x0400)
                     u32.PostMessageW(hwnd, 0x0000, 0, 0)  # WM_NULL pump nudge
-                    time.sleep(0.32)  # Extra wake grace so <2 FPS sleeping headless clients resume ticking frames
+                    time.sleep(0.32)
                 if not self._force_focus_hwnd(hwnd, timeout_s=max(focus_to, 0.30 if is_hl else focus_to), allow_slow=is_hl):
                     return False
+                # If Roblox tried to auto-enlarge on focus, immediately pin back to its exact current size!
+                if pre_rect:
+                    rc_now = wt.RECT()
+                    if u32.GetWindowRect(hwnd, ctypes.byref(rc_now)):
+                        if abs((rc_now.right - rc_now.left) - pre_rect[2]) > 4 or abs((rc_now.bottom - rc_now.top) - pre_rect[3]) > 4:
+                            u32.SetWindowPos(hwnd, 0, pre_rect[0], pre_rect[1], pre_rect[2], pre_rect[3], 0x0004 | 0x0010 | 0x0400)
                 time.sleep(0.04)
                 eff_hold1 = max(f13_hold, 0.45) if is_hl else f13_hold
                 eff_hold2 = max(confirm_hold, 0.18) if is_hl else confirm_hold
@@ -5488,6 +5510,11 @@ class SongzaAltsApp:
                         u32.ShowWindow(hwnd, 0)  # SW_HIDE
                     elif lifted_perf and pid and self.custom_cpu_cap is None:
                         _set_process_headless_perf(pid, enable=False, trim_ram=False)
+                    if pre_rect and not still_headless:
+                        rc_end = wt.RECT()
+                        if u32.GetWindowRect(hwnd, ctypes.byref(rc_end)):
+                            if abs((rc_end.right - rc_end.left) - pre_rect[2]) > 4 or abs((rc_end.bottom - rc_end.top) - pre_rect[3]) > 4:
+                                u32.SetWindowPos(hwnd, 0, pre_rect[0], pre_rect[1], pre_rect[2], pre_rect[3], 0x0004 | 0x0010 | 0x0400)
                 except Exception:
                     pass
                 self._pulsing_hwnd = None
