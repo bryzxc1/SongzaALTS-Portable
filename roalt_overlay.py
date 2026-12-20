@@ -3087,6 +3087,8 @@ class SongzaAltsApp:
 
         bind_mousewheel_tree(inner, on_wheel)
         self._update_queue_button_label()
+        if self.active_tab == 1:
+            self.root.after(10, self._fit_height)
 
     def _open_team_picker(self, fav_id: int, fav_name: str) -> None:
         # Close any previously open team picker popup so windows don't stack
