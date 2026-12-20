@@ -3945,7 +3945,7 @@ class SongzaAltsApp:
         shown = self._batch_show_headless([(h, p) for h, p, _t in wins], manual=False, will_tile=True)
         self._headless_wake_evt.set()
         if shown > 0:
-            time.sleep(0.22)
+            time.sleep(0.35)
             try:
                 self._act_tile(True)
             except Exception:
@@ -4560,8 +4560,8 @@ class SongzaAltsApp:
                 target_slots.append((hwnd, sx, sy))
                 new_layout[hwnd] = (sx, sy, win_w, win_h)
 
-            # Fast verified multi-pass apply so low-CPU (1-3%) / low-FPS windows snap cleanly into 8/row immediately
-            for attempt in range(3):
+            # Verified multi-pass apply so waking/low-FPS windows snap cleanly into exact 8/row slots with zero overlap
+            for attempt in range(5):
                 changed = 0
                 for hwnd, sx, sy in target_slots:
                     rc_chk = RECT()
@@ -4575,7 +4575,7 @@ class SongzaAltsApp:
                         changed += 1
                 if attempt > 0 and changed == 0:
                     break
-                time.sleep(0.12)
+                time.sleep(0.18)
             self._last_tile_layout = new_layout
             self._micro_grid_active = True
         elif tiled < len(valid_wins):
