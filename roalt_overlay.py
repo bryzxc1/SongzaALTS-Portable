@@ -2702,7 +2702,14 @@ class SongzaAltsApp:
                 if ck:
                     compact_by_name[ck] = list(v)
 
-        # 2. Update id -> name map and auto-relink recreated/renamed favourites
+        # 2. Update id -> name map and auto-relink recreated/renamed/cross-PC favourites (by ID, name, or username!)
+        uname_to_aid = {
+            str(a.get("username", "")).strip().lower(): int(a["id"])
+            for a in accts
+            if a.get("id") is not None and a.get("username")
+        }
+        by_user_map = getattr(self, "team_accounts_by_username", {})
+        compact_by_user = {self._compact_team_key(k): v for k, v in by_user_map.items() if v}
         valid_fids: set[str] = set()
         for f in favs:
             fid_s = str(f.get("id"))
@@ -2716,6 +2723,16 @@ class SongzaAltsApp:
                 if old_fname and self._norm_team_name(old_fname) != nkey and self.team_accounts.get(fid_s):
                     self.team_accounts_by_name[nkey] = list(self.team_accounts[fid_s])
                     team_map_dirty = True
+                if not self.team_accounts.get(fid_s):
+                    # Try cross-PC username lookup first (safe when RoALT IDs differ on another PC!)
+                    unames = by_user_map.get(nkey) or compact_by_user.get(ckey)
+                    if unames:
+                        resolved = [uname_to_aid[u.lower()] for u in unames if u.lower() in uname_to_aid]
+                        if resolved:
+                            self.team_accounts[fid_s] = resolved
+                            self.team_accounts_by_name[nkey] = list(resolved)
+                            team_map_dirty = True
+                            self._log(f"↻ Synced team '{fname}' by username ({len(resolved)} accts)", "ok")
                 if not self.team_accounts.get(fid_s):
                     matched = self.team_accounts_by_name.get(nkey) or compact_by_name.get(ckey)
                     if matched:
@@ -2812,18 +2829,26 @@ class SongzaAltsApp:
 
     def _load_team_map(self) -> dict[str, list[int]]:
         self.team_accounts_by_name = {}
+        self.team_accounts_by_username: dict[str, list[str]] = {}
         try:
             if os.path.exists(TEAMS_MAP_FILE):
                 with open(TEAMS_MAP_FILE, "r", encoding="utf-8") as f:
                     raw = json.load(f)
                 if isinstance(raw, dict):
-                    if "by_id" in raw or "by_name" in raw:
+                    if "by_id" in raw or "by_name" in raw or "by_username" in raw:
                         by_id_raw = raw.get("by_id") or {}
                         by_name_raw = raw.get("by_name") or {}
+                        by_user_raw = raw.get("by_username") or {}
                         if isinstance(by_name_raw, dict):
                             self.team_accounts_by_name = {
                                 self._norm_team_name(k): [int(x) for x in v]
                                 for k, v in by_name_raw.items()
+                                if isinstance(v, list) and v
+                            }
+                        if isinstance(by_user_raw, dict):
+                            self.team_accounts_by_username = {
+                                self._norm_team_name(k): [str(x) for x in v if x]
+                                for k, v in by_user_raw.items()
                                 if isinstance(v, list) and v
                             }
                         if isinstance(by_id_raw, dict):
@@ -2840,16 +2865,28 @@ class SongzaAltsApp:
 
     def _save_team_map(self) -> None:
         try:
-            # Always mirror known id -> name mappings into by_name so recreating/editing a favourite in RoALT never loses its accounts
+            id_to_user = {
+                int(a["id"]): str(a["username"])
+                for a in (self.accounts or [])
+                if a.get("id") is not None and a.get("username")
+            }
+            if not hasattr(self, "team_accounts_by_username"):
+                self.team_accounts_by_username = {}
+            # Always mirror known id -> name AND username mappings so moving PCs or recreating favourites never loses accounts!
             for fid_s, aids in self.team_accounts.items():
                 if not aids:
                     continue
                 fname = self._fav_id_to_name.get(str(fid_s))
                 if fname:
-                    self.team_accounts_by_name[self._norm_team_name(fname)] = list(aids)
+                    nk = self._norm_team_name(fname)
+                    self.team_accounts_by_name[nk] = list(aids)
+                    unames = [id_to_user[int(a)] for a in aids if int(a) in id_to_user]
+                    if unames:
+                        self.team_accounts_by_username[nk] = unames
             payload = {
                 "by_id": self.team_accounts,
                 "by_name": self.team_accounts_by_name,
+                "by_username": self.team_accounts_by_username,
             }
             with open(TEAMS_MAP_FILE, "w", encoding="utf-8") as f:
                 json.dump(payload, f, indent=2)
