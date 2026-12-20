@@ -5134,8 +5134,9 @@ class SongzaAltsApp:
             try:
                 # Lift RoALT's hard cpuCap & EcoQoS so visible alts stay responsive; keep periodic RAM trim
                 self.mcp.call_tool("set_limits", {"id": iid, "limits": {"cpuCap": None, "eco": False, "trimEveryMin": 10}})
-                if not inst.get("antiAfk"):
-                    self.mcp.call_tool("set_anti_afk", {"id": iid, "enabled": True})
+                # Disable RoALT native anti-AFK so it never pops/enlarges windows; SongzaALTS Anti-AFK handles it cleanly
+                if inst.get("antiAfk"):
+                    self.mcp.call_tool("set_anti_afk", {"id": iid, "enabled": False})
                 ok += 1
             except Exception:
                 pass
@@ -5161,7 +5162,8 @@ class SongzaAltsApp:
 
     def _act_toggle_afk(self) -> str:
         target = not self.anti_afk_enabled
-        ok, _ = self._for_each_ingame("set_anti_afk", lambda iid: {"id": iid, "enabled": target})
+        # Keep RoALT native anti-AFK OFF while SongzaALTS handles Anti-AFK (prevents RoALT window resize flashes)
+        ok, _ = self._for_each_ingame("set_anti_afk", lambda iid: {"id": iid, "enabled": False})
         self.anti_afk_enabled = target
         self._save_settings()
         if target:
@@ -5910,9 +5912,9 @@ class SongzaAltsApp:
             if not iid:
                 continue
             try:
-                if self.anti_afk_enabled and not inst.get("antiAfk"):
-                    self.mcp.call_tool("set_anti_afk", {"id": iid, "enabled": True})
-                if self.custom_cpu_cap is not None and not (self.headless_enabled and self.headless_mode == "turbo"):
+                if self.anti_afk_enabled and inst.get("antiAfk"):
+                    self.mcp.call_tool("set_anti_afk", {"id": iid, "enabled": False})
+                if self.custom_cpu_cap is not None and not (self.headless_enabled or self._headless_hwnds):
                     self.mcp.call_tool("set_limits", {"id": iid, "limits": {"cpuCap": self.custom_cpu_cap, "eco": True, "trimEveryMin": 10}})
                 self.mcp.call_tool("trim_memory", {"id": iid})
                 tuned += 1
@@ -6024,11 +6026,10 @@ class SongzaAltsApp:
                             active_total += 1
                             self._starting_since.pop(iid, None)
                             t_in = self._ingame_since.setdefault(iid, now_m) if iid else now_m
-                            # Layer 1 Auto-Sync: ensure any newly joined inGame client has RoALT native antiAfk ON
-                            if self.anti_afk_enabled and inst.get("antiAfk") is False and iid:
+                            # Keep RoALT native antiAfk OFF while SongzaALTS Anti-AFK Guard is ON so RoALT never resizes/pops windows
+                            if self.anti_afk_enabled and inst.get("antiAfk") is True and iid:
                                 try:
-                                    self.mcp.call_tool("set_anti_afk", {"id": iid, "enabled": True})
-                                    self._log(f"✓ Auto-synced RoALT Anti-AFK on {uname}", "ok")
+                                    self.mcp.call_tool("set_anti_afk", {"id": iid, "enabled": False})
                                 except Exception:
                                     pass
                             # Auto-Sync Tuning CPU Cap % on newly joined / relaunched clients after 20s load grace
