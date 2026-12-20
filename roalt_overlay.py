@@ -91,6 +91,7 @@ def check_and_apply_update(timeout: float = 5.0) -> tuple[bool, str]:
             pass
 
         # 3. Also sync songza_icon.ico if changed
+        ico_updated = False
         try:
             remote_ico = _fetch("songza_icon.ico")
             if len(remote_ico) > 1000 and remote_ico[:4] == b"\x00\x00\x01\x00":
@@ -102,8 +103,16 @@ def check_and_apply_update(timeout: float = 5.0) -> tuple[bool, str]:
                         f.write(remote_ico)
                     os.replace(tmp_ico, ico_path)
                     updated_files.append("songza_icon.ico")
+                    ico_updated = True
         except Exception:
             pass
+
+        # Refresh existing Desktop shortcut automatically if icon updated or missing custom icon
+        if ico_updated:
+            try:
+                create_desktop_shortcut()
+            except Exception:
+                pass
 
         if updated_files:
             return (True, f"Updated ({', '.join(updated_files)})")
@@ -275,16 +284,31 @@ class _WINDOWPLACEMENT(ctypes.Structure):
 
 
 def create_desktop_shortcut() -> str:
-    """Create a portable SongzaALTS.lnk shortcut on the current user's Desktop (works on any Windows 10/11 PC)."""
+    """Create/refresh a portable SongzaALTS.lnk shortcut with custom songza_icon.ico and flush Windows icon cache."""
     bat_path = os.path.join(BASE_DIR, "Launch_SongzaALTS.bat")
     ico_path = os.path.join(BASE_DIR, "songza_icon.ico")
+    if not os.path.exists(ico_path):
+        try:
+            req = urllib.request.Request(
+                f"{GITHUB_RAW_BASE}/songza_icon.ico?t={int(time.time())}",
+                headers={"Cache-Control": "no-cache", "User-Agent": "SongzaALTS-Updater"},
+            )
+            with urllib.request.urlopen(req, timeout=6.0) as resp:
+                data = resp.read()
+            if len(data) > 1000 and data[:4] == b"\x00\x00\x01\x00":
+                with open(ico_path, "wb") as f:
+                    f.write(data)
+        except Exception:
+            pass
     target = bat_path if os.path.exists(bat_path) else sys.executable
     args = "" if os.path.exists(bat_path) else f'"{os.path.abspath(__file__)}"'
     icon_loc = f"{ico_path},0" if os.path.exists(ico_path) else "$env:SystemRoot\\System32\\imageres.dll,109"
     ps = (
         "$ws = New-Object -ComObject WScript.Shell; "
         "$desk = [Environment]::GetFolderPath('Desktop'); "
-        "$lnk = $ws.CreateShortcut((Join-Path $desk 'SongzaALTS.lnk')); "
+        "$lnkPath = Join-Path $desk 'SongzaALTS.lnk'; "
+        "if (Test-Path $lnkPath) { Remove-Item $lnkPath -Force -ErrorAction SilentlyContinue }; "
+        "$lnk = $ws.CreateShortcut($lnkPath); "
         f"$lnk.TargetPath = '{target.replace(chr(39), chr(39)*2)}'; "
         f"$lnk.Arguments = '{args.replace(chr(39), chr(39)*2)}'; "
         f"$lnk.WorkingDirectory = '{BASE_DIR.replace(chr(39), chr(39)*2)}'; "
@@ -294,7 +318,12 @@ def create_desktop_shortcut() -> str:
         "$lnk.Save()"
     )
     subprocess.check_call(["powershell", "-NoProfile", "-Command", ps], creationflags=CREATE_NO_WINDOW)
-    return "Desktop shortcut created!"
+    try:
+        # SHCNE_ASSOCCHANGED -> tell Windows Explorer to reload Desktop shortcut icon immediately
+        ctypes.windll.shell32.SHChangeNotify(0x08000000, 0x0000, None, None)
+    except Exception:
+        pass
+    return "Desktop shortcut created with logo!"
 
 
 def _set_window_normal_rect(hwnd: int, x: int, y: int, w: int, h: int, preserve_show: bool = True) -> bool:
@@ -4104,6 +4133,7 @@ class SongzaAltsApp:
     def _build_team_label_map(self) -> dict[str, tuple[str, str]]:
         id_to_user = {int(a["id"]): str(a["username"]) for a in self.accounts if a.get("id") is not None and a.get("username")}
         label_map: dict[str, tuple[str, str]] = {}
+        # 1. Accounts mapped to a saved favourite/team (shows Username + colored Team pill)
         for fav in self.favourites:
             fav_name = str(fav.get("name", "")).strip()
             if not fav_name:
@@ -4112,6 +4142,10 @@ class SongzaAltsApp:
                 uname = id_to_user.get(int(aid))
                 if uname and uname.lower() not in label_map:
                     label_map[uname.lower()] = (uname, fav_name)
+        # 2. Fallback: also show clean Username tag for known RoALT accounts not yet assigned to a team
+        for uname in id_to_user.values():
+            if uname.lower() not in label_map:
+                label_map[uname.lower()] = (uname, "")
         return label_map
 
     def _toggle_badges(self) -> None:
@@ -4208,9 +4242,11 @@ class SongzaAltsApp:
                         if bw.state() != "withdrawn":
                             bw.withdraw()
                         continue
-                    bx, by = rc.left + 28, rc.top + 5
+                    is_zoom = bool(u32.IsZoomed(rbx_hwnd))
+                    bx = rc.left + (34 if is_zoom else 28)
+                    by = max(0, rc.top + (12 if is_zoom else 5))
                     avail_w = max(78, win_w - 168)
-                    if self._is_point_on_owner(rbx_hwnd, rc.left + 12, rc.top + 14) or self._is_point_on_owner(rbx_hwnd, bx + 16, by + 9):
+                    if self._is_point_on_owner(rbx_hwnd, rc.left + 40, by + 9) or self._is_point_on_owner(rbx_hwnd, bx + 20, by + 10):
                         if bw.state() == "withdrawn":
                             bw.deiconify()
                         bw.geometry(f"{avail_w}x21+{bx}+{by}")
@@ -4267,15 +4303,18 @@ class SongzaAltsApp:
 
             uname, team_name = match
             narrow = win_w < 305
-            tag_text = self._compact_team_tag(team_name, narrow)
+            tag_text = self._compact_team_tag(team_name, narrow) if team_name else ""
             u_font = ("Segoe UI Semibold", 7 if narrow else 8)
             sig = f"{uname}|{tag_text}|{int(narrow)}"
-            pill_col = team_pills[team_idx_map.get(team_name, 0) % len(team_pills)]
+            pill_col = team_pills[team_idx_map.get(team_name, 0) % len(team_pills)] if team_name else "#FFFFFF"
             seen_hwnds.add(hwnd)
 
-            bx, by, bh = rc.left + 28, rc.top + 5, 21
+            is_zoom = bool(u32.IsZoomed(hwnd))
+            bx = rc.left + (34 if is_zoom else 28)
+            by = max(0, rc.top + (12 if is_zoom else 5))
+            bh = 21
             avail_w = max(78, win_w - 168)
-            uncovered = self._is_point_on_owner(hwnd, rc.left + 12, rc.top + 14) or self._is_point_on_owner(hwnd, bx + 16, by + 9)
+            uncovered = self._is_point_on_owner(hwnd, rc.left + 40, by + 9) or self._is_point_on_owner(hwnd, bx + 20, by + 10)
 
             existing = self._badge_windows.get(hwnd)
             if existing is None or not existing[0].winfo_exists():
@@ -4287,8 +4326,9 @@ class SongzaAltsApp:
                 inner = tk.Frame(bw, bg="#FFFFFF")
                 inner.pack(fill="both", expand=True)
 
-                team_l = tk.Label(inner, text=tag_text, fg="#FFFFFF", bg=pill_col, font=("Segoe UI Semibold", 7), padx=3, pady=0)
-                team_l.pack(side="right", padx=(2, 1), pady=2)
+                team_l = tk.Label(inner, text=tag_text, fg="#FFFFFF", bg=pill_col, font=("Segoe UI Semibold", 7), padx=3 if tag_text else 0, pady=0)
+                if tag_text:
+                    team_l.pack(side="right", padx=(2, 1), pady=2)
 
                 user_l = tk.Label(inner, text=uname, fg="#0F172A", bg="#FFFFFF", font=u_font, anchor="w", padx=1)
                 user_l.pack(side="left", fill="x", expand=True)
@@ -4303,7 +4343,11 @@ class SongzaAltsApp:
                 bw, user_l, team_l, old_sig, _old_w = existing
                 if old_sig != sig:
                     user_l.configure(text=uname, font=u_font)
-                    team_l.configure(text=tag_text, bg=pill_col)
+                    team_l.configure(text=tag_text, bg=pill_col, padx=3 if tag_text else 0)
+                    if tag_text:
+                        team_l.pack(side="right", padx=(2, 1), pady=2)
+                    else:
+                        team_l.pack_forget()
                 self._badge_windows[hwnd] = (bw, user_l, team_l, sig, avail_w)
                 if uncovered:
                     if bw.state() == "withdrawn":
