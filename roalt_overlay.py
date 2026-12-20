@@ -4134,17 +4134,32 @@ class SongzaAltsApp:
 
     def _build_team_label_map(self) -> dict[str, tuple[str, str]]:
         id_to_user = {int(a["id"]): str(a["username"]) for a in self.accounts if a.get("id") is not None and a.get("username")}
+        active_ids = self._active_account_ids()
         label_map: dict[str, tuple[str, str]] = {}
-        # 1. Accounts mapped to a saved favourite/team (shows Username + colored Team pill)
-        for fav in self.favourites:
+
+        # Prefer the favourite/team with the most currently running accounts when an account belongs to >1 team
+        # (so e.g. launching MAIN TEAM always labels its members MAIN TEAM even if they also exist in another team)
+        scored_favs = []
+        for idx, fav in enumerate(self.favourites):
+            fid_s = str(fav.get("id"))
             fav_name = str(fav.get("name", "")).strip()
             if not fav_name:
                 continue
-            for aid in self.team_accounts.get(str(fav.get("id")), []):
+            members = self.team_accounts.get(fid_s, [])
+            active_cnt = sum(1 for a in members if int(a) in active_ids) if members else 0
+            # Small priority boost for full active match & MAIN TEAM when tied
+            full_match = 1 if (members and active_cnt == len(members)) else 0
+            is_main = 1 if "MAIN" in fav_name.upper() else 0
+            scored_favs.append((-full_match, -active_cnt, -is_main, idx, fav_name, members))
+        scored_favs.sort()
+
+        for _fm, _ac, _im, _idx, fav_name, members in scored_favs:
+            for aid in members:
                 uname = id_to_user.get(int(aid))
                 if uname and uname.lower() not in label_map:
                     label_map[uname.lower()] = (uname, fav_name)
-        # 2. Fallback: also show clean Username tag for known RoALT accounts not yet assigned to a team
+
+        # Fallback: show clean Username badge for known RoALT accounts not yet assigned to a team
         for uname in id_to_user.values():
             if uname.lower() not in label_map:
                 label_map[uname.lower()] = (uname, "")
@@ -4247,7 +4262,7 @@ class SongzaAltsApp:
                     is_zoom = bool(u32.IsZoomed(rbx_hwnd))
                     bx = rc.left + (34 if is_zoom else 28)
                     by = max(0, rc.top + (12 if is_zoom else 5))
-                    avail_w = max(78, win_w - 168)
+                    avail_w = max(92, win_w - 146)
                     if self._is_point_on_owner(rbx_hwnd, rc.left + 40, by + 9) or self._is_point_on_owner(rbx_hwnd, bx + 20, by + 10):
                         if bw.state() == "withdrawn":
                             bw.deiconify()
@@ -4315,7 +4330,7 @@ class SongzaAltsApp:
             bx = rc.left + (34 if is_zoom else 28)
             by = max(0, rc.top + (12 if is_zoom else 5))
             bh = 21
-            avail_w = max(78, win_w - 168)
+            avail_w = max(92, win_w - 146)
             uncovered = self._is_point_on_owner(hwnd, rc.left + 40, by + 9) or self._is_point_on_owner(hwnd, bx + 20, by + 10)
 
             existing = self._badge_windows.get(hwnd)
@@ -5909,7 +5924,7 @@ class SongzaAltsApp:
                         or (counts_sig != self._last_team_counts_sig)
                         or (accts_sig != self._last_accts_sig)
                     )
-                    need_badge_sync = team_changed or (fav_sig != self._last_fav_sig) or (accts_sig != self._last_accts_sig)
+                    need_badge_sync = team_changed or (fav_sig != self._last_fav_sig) or (accts_sig != self._last_accts_sig) or (counts_sig != self._last_team_counts_sig)
                     self._last_fav_sig = fav_sig
                     self._last_team_counts_sig = counts_sig
                     self._last_accts_sig = accts_sig
