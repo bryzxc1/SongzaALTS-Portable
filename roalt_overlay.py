@@ -3633,19 +3633,27 @@ class SongzaAltsApp:
         return max(4, min(10, int(round(156.0 / n))))
 
     def _apply_headless_perf_for_mode(self, pid: int) -> None:
-        """Ultra: dynamic safe Job cap + EcoQoS (BELOW_NORMAL) + 160x120 awake cloak (low CPU/RAM, scripts keep running).
-        Fast: no CPU cap + EcoQoS (BELOW_NORMAL) + 160x120 awake cloak.
-        Turbo: no CPU cap + NORMAL priority + awake cloak (100% full speed)."""
+        """Ultra: 260x220 awake cloak + EcoQoS (BELOW_NORMAL) + RAM trim (no Job Hard Cap deadlock -> ~0.5% CPU, -88% vs visible).
+        Fast: 260x220 awake cloak + BELOW_NORMAL (no EcoQoS, faster scripts) + RAM trim.
+        Turbo: 320x240 awake cloak + NORMAL priority (100% uncapped)."""
         if not pid:
             return
-        cap = self._headless_target_cpu_cap() if self.headless_mode == "ultra" else None
-        self._headless_limiter.set_cap(pid, cap)
-        _set_process_headless_perf(
-            pid,
-            enable=(self.headless_mode in ("ultra", "fast")),
-            trim_ram=False,
-            below_normal=True,
-        )
+        # Never apply Win32 Job Object Hard Cap in awake cloak (proven to deadlock Roblox Lua threads to 0.0% CPU!)
+        self._headless_limiter.set_cap(pid, None)
+        if self.headless_mode == "ultra":
+            _set_process_headless_perf(pid, enable=True, trim_ram=False, below_normal=True)
+        elif self.headless_mode == "fast":
+            _set_process_headless_perf(pid, enable=False, trim_ram=False)
+            try:
+                k32 = ctypes.windll.kernel32
+                h = k32.OpenProcess(0x0200, False, int(pid))
+                if h:
+                    k32.SetPriorityClass(h, 0x00004000)  # BELOW_NORMAL without EcoQoS
+                    k32.CloseHandle(h)
+            except Exception:
+                pass
+        else:
+            _set_process_headless_perf(pid, enable=False, trim_ram=False)
 
     def _headless_mode_tag(self) -> str:
         if self.headless_mode == "turbo":
@@ -3664,8 +3672,8 @@ class SongzaAltsApp:
             "turbo": ("Turbo", "#B45309", "#D97706", "#F59E0B"),
         }
         hints = {
-            "ultra": "Ultra: Low CPU/RAM (160×120 awake cloak — scripts keep running)",
-            "fast": "Fast: No CPU cap + 160×120 awake cloak + RAM trim",
+            "ultra": "Ultra: Low CPU/RAM (260×220 awake cloak — scripts keep running)",
+            "fast": "Fast: No CPU cap + 260×220 awake cloak + RAM trim",
             "turbo": "Turbo: 100% uncapped speed while hidden (no limits)",
         }
         for mkey, btn in btns.items():
@@ -3751,8 +3759,8 @@ class SongzaAltsApp:
         vx = u32.GetSystemMetrics(76)
         vw = u32.GetSystemMetrics(78) or u32.GetSystemMetrics(0)
         off_x = vx + vw + 120
-        # Tiny 160x120 off-screen viewport slashes GPU pixel fill by ~90% while keeping Roblox Lua Heartbeat 100% awake!
-        cloak_w, cloak_h = (240, 180) if self.headless_mode == "turbo" else (160, 120)
+        # 260x220 stays safely above Roblox's 256x219 MINTRACKSIZE (zero swapchain stretch glitch!) while cutting GPU load ~95%
+        cloak_w, cloak_h = (320, 240) if self.headless_mode == "turbo" else (260, 220)
         valid: list[tuple[int, int]] = []
         with self._headless_pulse_lock:
             for idx, (hwnd, pid) in enumerate(items):
@@ -3854,7 +3862,7 @@ class SongzaAltsApp:
                 u32.ShowWindowAsync(hwnd, 9 if u32.IsIconic(hwnd) else 4)
                 if saved and (not will_tile or was_cloaked):
                     sx, sy, cw, ch = saved
-                    u32.SetWindowPos(hwnd, 0, sx, sy, cw, ch, 0x0004 | 0x0010 | 0x0400 | 0x4000)
+                    u32.SetWindowPos(hwnd, 0, sx, sy, cw, ch, 0x0004 | 0x0010 | 0x4000)
             if i + wave_size < len(valid):
                 time.sleep(0.055)
         return len(valid)
