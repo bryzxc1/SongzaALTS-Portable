@@ -2664,6 +2664,7 @@ class SongzaAltsApp:
         return re.sub(r"[^A-Z0-9]+", "", str(name or "").upper())
 
     def _act_sync_teams_now(self) -> str:
+        self.team_accounts = self._load_team_map()
         data = self.mcp.call_tool("status", {})
         if not (isinstance(data, list) and data):
             raise RuntimeError("RoALT offline")
