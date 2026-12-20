@@ -142,8 +142,9 @@ def _trim_process_ram(pid: int) -> bool:
         k32.CloseHandle(h)
 
 
-def _set_process_headless_perf(pid: int, enable: bool, trim_ram: bool = False) -> bool:
-    """Apply/revert OS-level Win11 Efficiency Mode (EcoQoS + IDLE_PRIORITY_CLASS) and optional RAM trim."""
+def _set_process_headless_perf(pid: int, enable: bool, trim_ram: bool = False, below_normal: bool = True) -> bool:
+    """Apply/revert OS-level Win11 Efficiency Mode (EcoQoS + BELOW_NORMAL/IDLE priority) and optional RAM trim.
+    Uses BELOW_NORMAL by default so background Roblox Lua scripts (e.g. Auto Summon) never starve or freeze."""
     if not pid or pid <= 0:
         return False
     k32 = ctypes.windll.kernel32
@@ -160,8 +161,8 @@ def _set_process_headless_perf(pid: int, enable: bool, trim_ram: bool = False) -
         return False
     ok = False
     try:
-        # IDLE_PRIORITY_CLASS (0x40) + EcoQoS activates true Win11 Efficiency Mode (green leaf, E-cores, low clock)
-        prio = 0x00000040 if enable else 0x00000020  # IDLE_PRIORITY_CLASS vs NORMAL_PRIORITY_CLASS
+        # BELOW_NORMAL (0x4000) + EcoQoS lowers power/clocks on E-cores without starving Roblox Lua Heartbeat!
+        prio = (0x00004000 if below_normal else 0x00000040) if enable else 0x00000020
         ok = bool(k32.SetPriorityClass(h, prio))
         # Win10 1709+ / Win11 EcoQoS (ProcessPowerThrottling = 4)
         try:
@@ -3624,23 +3625,27 @@ class SongzaAltsApp:
     # ==================== HEADLESS MANAGER ENGINE ====================
 
     def _headless_target_cpu_cap(self) -> Optional[int]:
-        """Dynamic Ultra OS CPU cap targeting ~30% total CPU across all clients (~6% cap each at 26 alts)."""
-        if self.headless_mode == "turbo":
+        """Dynamic Ultra OS CPU cap targeting ~30% total CPU while keeping Lua scripts/Auto-Summon ticking smoothly."""
+        if self.headless_mode in ("fast", "turbo"):
             return None
-        if self.headless_mode == "fast":
-            return 8
-        n = max(1, len(self._headless_hwnds) or len(self.instances) or 1)
-        # Empirical scaling from live 26-client TM data (cap=2 -> ~10%, cap=6 -> ~30% total)
-        return max(3, min(8, int(round(156.0 / n))))
+        n = max(1, len(self._headless_hwnds), len(self.instances))
+        # Floor at 4% so client Lua Heartbeat/Auto-Summon never stalls; ~6% each at 26 alts -> ~30% total CPU
+        return max(4, min(10, int(round(156.0 / n))))
 
     def _apply_headless_perf_for_mode(self, pid: int) -> None:
-        """Ultra applies dynamic Job cap (~30% total CPU, ~1.1% each at 26 alts) + Eco so Anti-AFK never lags.
-        Fast/Turbo lift the Job hard cap so UI/animations never stall."""
+        """Ultra: dynamic safe Job cap + EcoQoS (BELOW_NORMAL) + 160x120 awake cloak (low CPU/RAM, scripts keep running).
+        Fast: no CPU cap + EcoQoS (BELOW_NORMAL) + 160x120 awake cloak.
+        Turbo: no CPU cap + NORMAL priority + awake cloak (100% full speed)."""
         if not pid:
             return
         cap = self._headless_target_cpu_cap() if self.headless_mode == "ultra" else None
         self._headless_limiter.set_cap(pid, cap)
-        _set_process_headless_perf(pid, enable=(self.headless_mode in ("ultra", "fast")), trim_ram=False)
+        _set_process_headless_perf(
+            pid,
+            enable=(self.headless_mode in ("ultra", "fast")),
+            trim_ram=False,
+            below_normal=True,
+        )
 
     def _headless_mode_tag(self) -> str:
         if self.headless_mode == "turbo":
@@ -3659,9 +3664,9 @@ class SongzaAltsApp:
             "turbo": ("Turbo", "#B45309", "#D97706", "#F59E0B"),
         }
         hints = {
-            "ultra": "Ultra: Auto-tuned ~30% total CPU + Eco (Anti-AFK safe)",
-            "fast": "Fast: Stays awake off-screen (smooth UI + low CPU)",
-            "turbo": "Turbo: Full game speed while hidden (no CPU limit)",
+            "ultra": "Ultra: Low CPU/RAM (160×120 awake cloak — scripts keep running)",
+            "fast": "Fast: No CPU cap + 160×120 awake cloak + RAM trim",
+            "turbo": "Turbo: 100% uncapped speed while hidden (no limits)",
         }
         for mkey, btn in btns.items():
             lbl, fi, fh, bi = styles[mkey]
@@ -3674,12 +3679,14 @@ class SongzaAltsApp:
             hint_lbl.configure(text=hints.get(self.headless_mode, ""))
 
     def _sync_roalt_limits_for_headless_mode(self) -> None:
-        """Prevent RoALT's CPU cap from throttling clients when Headless Turbo mode is active."""
+        """Prevent RoALT's CPU cap from double-capping or freezing scripts while clients are hidden in Headless."""
         try:
-            if self.headless_enabled and self.headless_mode == "turbo":
+            has_hl = bool(self.headless_enabled or self._headless_hwnds)
+            if has_hl:
+                use_eco = (self.headless_mode == "ultra")
                 self._for_each_ingame(
                     "set_limits",
-                    lambda iid: {"id": iid, "limits": {"cpuCap": None, "eco": False, "trimEveryMin": 10}},
+                    lambda iid: {"id": iid, "limits": {"cpuCap": None, "eco": use_eco, "trimEveryMin": 10}},
                 )
             elif self.custom_cpu_cap is not None:
                 cap = self.custom_cpu_cap
@@ -3727,10 +3734,9 @@ class SongzaAltsApp:
         threading.Thread(target=worker, daemon=True).start()
 
     def _batch_hide_headless(self, items: list[tuple[int, int]]) -> int:
-        """Batch hide:
-        - Ultra: SW_MINIMIZE -> SW_HIDE + 2% Hard CPU Cap + Win11 Eco (~7% CPU, sleeps renderer).
-        - Fast / Turbo: Off-screen awake cloak (keeps WS_VISIBLE=1 off-screen + WS_EX_TOOLWINDOW hides taskbar)
-          so Roblox RenderStepped/banner pulls/eggs NEVER pause while still invisible on screen & taskbar!"""
+        """Micro Off-Screen Awake Cloak (ALL 3 modes):
+        Keeps WS_VISIBLE=1 off-screen + WS_EX_TOOLWINDOW (invisible on screen & taskbar) and shrinks to 160x120
+        (240x180 in Turbo) so GPU/CPU rendering drops ~85-90% while Lua scripts / Heartbeat / Auto-Summon NEVER freeze!"""
         u32 = ctypes.windll.user32
         if not items:
             return 0
@@ -3741,14 +3747,15 @@ class SongzaAltsApp:
         GWL_EXSTYLE = -20
         WS_EX_TOOLWINDOW = 0x00000080
         WS_EX_APPWINDOW = 0x00040000
-        use_ultra_sleep = (self.headless_mode == "ultra")
         now_m = time.monotonic()
         vx = u32.GetSystemMetrics(76)
         vw = u32.GetSystemMetrics(78) or u32.GetSystemMetrics(0)
         off_x = vx + vw + 120
+        # Tiny 160x120 off-screen viewport slashes GPU pixel fill by ~90% while keeping Roblox Lua Heartbeat 100% awake!
+        cloak_w, cloak_h = (240, 180) if self.headless_mode == "turbo" else (160, 120)
         valid: list[tuple[int, int]] = []
         with self._headless_pulse_lock:
-            for hwnd, pid in items:
+            for idx, (hwnd, pid) in enumerate(items):
                 if not u32.IsWindow(hwnd):
                     continue
                 if (
@@ -3763,38 +3770,25 @@ class SongzaAltsApp:
                         if w >= 100 and h >= 80 and rc.left < vx + vw:
                             self._headless_saved_rects[hwnd] = (rc.left, rc.top, w, h)
                 self._apply_headless_perf_for_mode(pid)
-                if use_ultra_sleep:
-                    self._headless_cloaked.discard(hwnd)
-                    if not u32.IsIconic(hwnd):
-                        u32.ShowWindow(hwnd, 6)  # SW_MINIMIZE -> native Roblox render throttle (~7% CPU)
-                else:
-                    # Fast / Turbo: Off-Screen Awake Cloak (zero pause for banner pulls/animations!)
-                    saved = self._headless_saved_rects.get(hwnd)
-                    ow, oh = (saved[2], saved[3]) if saved else (420, 320)
-                    oy = max(0, saved[1]) if saved else 40
-                    if hwnd not in self._headless_saved_exstyle:
-                        self._headless_saved_exstyle[hwnd] = int(u32.GetWindowLongW(hwnd, GWL_EXSTYLE))
-                    ex = self._headless_saved_exstyle[hwnd]
-                    new_ex = (ex | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW
-                    # Brief SW_HIDE -> SetWindowLongW -> SW_SHOWNOACTIVATE off-screen removes taskbar button cleanly while keeping WS_VISIBLE=1!
-                    u32.ShowWindow(hwnd, 0)
-                    u32.SetWindowLongW(hwnd, GWL_EXSTYLE, new_ex)
-                    _set_window_normal_rect(hwnd, off_x, oy, ow, oh, preserve_show=False)
-                    u32.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE (awake, un-minimized, zero focus steal!)
-                    u32.SetWindowPos(hwnd, 0, off_x, oy, ow, oh, 0x0004 | 0x0010 | 0x0400 | 0x4000)
-                    self._headless_cloaked.add(hwnd)
+                oy = 40 + (idx % 8) * 16
+                if hwnd not in self._headless_saved_exstyle:
+                    self._headless_saved_exstyle[hwnd] = int(u32.GetWindowLongW(hwnd, GWL_EXSTYLE))
+                ex = self._headless_saved_exstyle[hwnd]
+                new_ex = (ex | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW
+                # Brief SW_HIDE -> SetWindowLongW -> SW_SHOWNOACTIVATE off-screen hides taskbar button while keeping WS_VISIBLE=1!
+                u32.ShowWindow(hwnd, 0)
+                u32.SetWindowLongW(hwnd, GWL_EXSTYLE, new_ex)
+                _set_window_normal_rect(hwnd, off_x, oy, cloak_w, cloak_h, preserve_show=False)
+                u32.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE (awake, un-minimized, zero focus steal!)
+                u32.SetWindowPos(hwnd, 0, off_x, oy, cloak_w, cloak_h, 0x0004 | 0x0010 | 0x0400 | 0x4000)
+                self._headless_cloaked.add(hwnd)
                 valid.append((hwnd, pid))
 
             if not valid:
                 return 0
 
-            if use_ultra_sleep:
-                time.sleep(0.12 if len(valid) > 1 else 0.04)
-
             for hwnd, _pid in valid:
                 if u32.IsWindow(hwnd):
-                    if use_ultra_sleep:
-                        u32.ShowWindow(hwnd, 0)  # SW_HIDE
                     self._headless_hwnds.add(hwnd)
                     self._headless_manual_shown.discard(hwnd)
                     self._headless_last_wake_ts.setdefault(hwnd, now_m)
@@ -4046,6 +4040,10 @@ class SongzaAltsApp:
                                 if self.headless_mode != "turbo" and now_m - self._headless_last_trim_ts.get(hwnd, 0.0) >= 300.0:
                                     to_trim_pids.append(pid)
                                     self._headless_last_trim_ts[hwnd] = now_m
+                        elif hwnd in self._headless_hwnds and hwnd != self._pulsing_hwnd:
+                            if self.headless_mode != "turbo" and now_m - self._headless_last_trim_ts.get(hwnd, 0.0) >= 300.0:
+                                to_trim_pids.append(pid)
+                                self._headless_last_trim_ts[hwnd] = now_m
 
                     if to_hide_batch:
                         self._batch_hide_headless(to_hide_batch)
@@ -5999,10 +5997,10 @@ class SongzaAltsApp:
                                 except Exception:
                                     pass
                             # Auto-Sync Tuning CPU Cap % on newly joined / relaunched clients after 20s load grace
-                            # (Skipped while Headless Turbo mode is active so banner pulls stay 100% uncapped!)
+                            # (Skipped whenever Headless is active so RoALT never double-caps or freezes hidden scripts!)
                             if (
                                 self.custom_cpu_cap is not None
-                                and not (self.headless_enabled and self.headless_mode == "turbo")
+                                and not (self.headless_enabled or self._headless_hwnds)
                                 and iid
                                 and (now_m - t_in) >= 20.0
                                 and auto_capped_this_tick < 10
