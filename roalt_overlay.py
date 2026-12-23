@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import os
+import random
 import re
 import subprocess
 import sys
@@ -40,6 +41,124 @@ def clamp_roalt_fps(fps: int) -> int:
 
 def clamp_headless_interval(seconds: int) -> int:
     return max(2, min(120, int(seconds)))
+
+
+def calc_staggered_afk_interval(hwnd: int, seq: int, base_s: float = 480.0) -> float:
+    """Deterministic per-window distinct keep-alive cadence (5m–10m), guaranteed 2+ pulses per 20m Roblox idle window."""
+    min_s = max(240.0, base_s * 0.65)
+    max_s = min(660.0, base_s * 1.25)
+    h_win = (int(hwnd) * 2654435761) & 0xFFFFFFFF
+    win_base = 330.0 + (h_win % 241)  # 241 distinct per-window base intervals (5m30s..9m30s)
+    h_cyc = (((int(hwnd) ^ ((int(seq) + 1) * 0x9E3779B9)) * 2246822519) & 0xFFFFFFFF)
+    drift = (h_cyc % 37) - 18  # -18s..+18s per-cycle drift so same window isn't a flat metronome
+    return max(min_s, min(max_s, win_base + drift))
+
+
+def schedule_distinct_due_ts(
+    hwnd: int,
+    seq: int,
+    now: float,
+    existing_due: dict[int, float],
+    initial: bool = False,
+    total_windows: int = 1,
+    min_lead_s: float = 45.0,
+    base_s: float = 480.0,
+) -> float:
+    """Assign a trigger timestamp guaranteed not to collide with any other window's scheduled trigger."""
+    n = max(1, int(total_windows))
+    lo = now + min_lead_s
+    cap_hi = now + min(660.0, base_s * 1.25)
+    min_gap = max(3.0, min(14.0, (cap_hi - lo) / max(1, 2 * n)))
+    if initial:
+        spread = min(cap_hi - lo, max(60.0, n * min_gap * 1.6))
+        phase = (((int(hwnd) * 2654435761) & 0xFFFFFFFF) % 1000) / 1000.0
+        target = lo + phase * spread
+    else:
+        target = now + calc_staggered_afk_interval(hwnd, seq, base_s)
+    target = max(lo, min(cap_hi, target))
+
+    others = sorted(t for h, t in existing_due.items() if h != hwnd)
+    if all(abs(target - ot) >= min_gap for ot in others):
+        return target
+
+    # Find all open intervals in [lo, cap_hi] that keep >= min_gap from every other window
+    candidates: list[tuple[float, float]] = []
+    if others:
+        if others[0] - lo >= min_gap:
+            candidates.append((lo, others[0] - min_gap))
+        for i in range(len(others) - 1):
+            a, b = others[i] + min_gap, others[i + 1] - min_gap
+            if b >= a:
+                candidates.append((a, b))
+        if cap_hi - others[-1] >= min_gap:
+            candidates.append((others[-1] + min_gap, cap_hi))
+    if candidates:
+        # Pick the point inside a valid gap closest to our desired target
+        best_pt = target
+        best_dist = float("inf")
+        for a, b in candidates:
+            pt = max(a, min(b, target))
+            dist = abs(pt - target)
+            if dist < best_dist:
+                best_dist = dist
+                best_pt = pt
+        return best_pt
+    if others:
+        # Fallback for 100+ windows: place at midpoint of the widest existing gap
+        edges = [lo] + others + [cap_hi]
+        best_i = max(range(len(edges) - 1), key=lambda i: edges[i + 1] - edges[i])
+        return (edges[best_i] + edges[best_i + 1]) * 0.5
+    return target
+
+
+def build_human_afk_plan(
+    hwnd: int,
+    seq: int,
+    min_hold_s: float = 0.14,
+    session_salt: int = 0,
+) -> dict[str, Any]:
+    """Build a safe, non-identical in-place keep-alive plan (varied camera glances & mouse drift, zero WASD movement)."""
+    seed = ((int(hwnd) * 1000003) ^ ((int(seq) + 1) * 9176) ^ int(session_salt)) & 0xFFFFFFFF
+    rng = random.Random(seed)
+    base_h = max(0.14, float(min_hold_s))
+
+    def _hold(lo: float, hi: float) -> float:
+        return round(max(base_h, rng.uniform(lo, hi)), 3)
+
+    VK_RIGHT, SCAN_R = 0x27, 0x4D
+    VK_LEFT, SCAN_L = 0x25, 0x4B
+    VK_F13, SCAN_F13 = 0x7C, 0x64
+
+    styles = ("cam_right", "cam_left", "glance_rl", "glance_lr", "double_nudge")
+    style = styles[(int(seq) + (seed % len(styles))) % len(styles)]
+
+    # Each step: (vk, scan, extended, hold_s, post_pause_s)
+    steps: list[tuple[int, int, bool, float, float]] = []
+    if style == "cam_right":
+        steps.append((VK_RIGHT, SCAN_R, True, _hold(0.18, 0.56), round(rng.uniform(0.08, 0.22), 3)))
+    elif style == "cam_left":
+        steps.append((VK_LEFT, SCAN_L, True, _hold(0.18, 0.56), round(rng.uniform(0.08, 0.22), 3)))
+    elif style == "glance_rl":
+        steps.append((VK_RIGHT, SCAN_R, True, _hold(0.20, 0.52), round(rng.uniform(0.10, 0.34), 3)))
+        steps.append((VK_LEFT, SCAN_L, True, _hold(0.16, 0.44), round(rng.uniform(0.07, 0.18), 3)))
+    elif style == "glance_lr":
+        steps.append((VK_LEFT, SCAN_L, True, _hold(0.20, 0.52), round(rng.uniform(0.10, 0.34), 3)))
+        steps.append((VK_RIGHT, SCAN_R, True, _hold(0.16, 0.44), round(rng.uniform(0.07, 0.18), 3)))
+    else:
+        vk, sc = (VK_RIGHT, SCAN_R) if rng.random() < 0.5 else (VK_LEFT, SCAN_L)
+        steps.append((vk, sc, True, _hold(0.16, 0.36), round(rng.uniform(0.12, 0.36), 3)))
+        steps.append((vk, sc, True, _hold(0.15, 0.32), round(rng.uniform(0.07, 0.16), 3)))
+
+    # Subtle F13 safety tap (harmless key) with varied timing so camera-locked games still reset idle 100%
+    f13_hold = _hold(0.14, 0.26)
+    pt_count = rng.randint(2, 4)
+    mouse_offsets = [(rng.randint(-34, 34), rng.randint(-22, 22)) for _ in range(pt_count)]
+    return {
+        "style": style,
+        "steps": steps,
+        "f13": (VK_F13, SCAN_F13, False, f13_hold),
+        "mouse_offsets": mouse_offsets,
+    }
 
 
 def check_and_apply_update(timeout: float = 5.0) -> tuple[bool, str]:
@@ -1447,6 +1566,7 @@ class SongzaAltsApp:
         self._prefs = self._load_settings()
 
         self.anti_afk_enabled = bool(self._prefs.get("anti_afk", True))
+        self.human_afk_enabled = bool(self._prefs.get("human_afk", True))
         self.headless_enabled = bool(self._prefs.get("headless_enabled", False))
         self.headless_scan_interval = clamp_headless_interval(int(self._prefs.get("headless_scan_interval", 10)))
         hm = str(self._prefs.get("headless_mode", "ultra")).lower()
@@ -1511,6 +1631,12 @@ class SongzaAltsApp:
         self._keepalive_interval_s = 480  # 8 minutes -> 2 waves inside every 20-min Roblox idle window
         self._next_keepalive_ts: float = time.monotonic() + 90.0
         self._last_pulse_count: int = 0
+        self._afk_session_salt: int = random.randint(1, 0x7FFFFFFF)
+        self._afk_due_ts: dict[int, float] = {}
+        self._afk_pulse_seq: dict[int, int] = {}
+        self._user_was_idle: bool = False
+        self._last_synth_tick: Optional[int] = None
+        self._last_synth_cursor: tuple[int, int] = (0, 0)
         self._log_lines: list[tuple[str, str, str]] = []
         self._console_text: Optional[tk.Text] = None
         self._console_health_lbl: Optional[tk.Label] = None
@@ -1583,6 +1709,7 @@ class SongzaAltsApp:
                 "ghost_mode": self.ghost_mode,
                 "badges_enabled": self.badges_enabled,
                 "anti_afk": self.anti_afk_enabled,
+                "human_afk": self.human_afk_enabled,
                 "headless_enabled": self.headless_enabled,
                 "headless_scan_interval": self.headless_scan_interval,
                 "headless_mode": self.headless_mode,
@@ -2262,6 +2389,19 @@ class SongzaAltsApp:
             box.pack(side="right", ipady=2)
             self.hk_boxes[key_id] = box
             self.tip.attach(box, f"{tip_t} Press Backspace to turn off.")
+
+        # Human-Like Anti-AFK Toggle (pack toggle FIRST so label frame can never squeeze/clip it)
+        hafk_wrap = tk.Frame(inner, bg=self.GLASS_BORDER, padx=1, pady=1)
+        hafk_wrap.pack(fill="x", pady=(0, 5))
+        hafk_card = tk.Frame(hafk_wrap, bg=self.GLASS, padx=10, pady=7)
+        hafk_card.pack(fill="x")
+        self.human_afk_toggle = GlassToggle(hafk_card, initial=self.human_afk_enabled, on_toggle=self._toggle_human_afk, bg_color=self.GLASS, on_color=self.IOS_GREEN)
+        self.human_afk_toggle.pack(side="right", padx=(8, 0))
+        self.tip.attach(self.human_afk_toggle, "Staggers Anti-AFK triggers per account (never simultaneous) and varies camera/mouse durations in place without moving your character.")
+        hafk_left = tk.Frame(hafk_card, bg=self.GLASS)
+        hafk_left.pack(side="left", fill="x", expand=True)
+        tk.Label(hafk_left, text="Human-Like Anti-AFK", fg=self.TEXT, bg=self.GLASS, font=("Segoe UI Semibold", 9), anchor="w").pack(fill="x")
+        tk.Label(hafk_left, text="Staggered per-alt triggers & varied camera", fg=self.MUTED, bg=self.GLASS, font=("Segoe UI", 8), anchor="w").pack(fill="x")
 
         # Window Team Labels Toggle (pack toggle FIRST so label frame can never squeeze/clip it)
         bdg_wrap = tk.Frame(inner, bg=self.GLASS_BORDER, padx=1, pady=1)
@@ -4208,6 +4348,19 @@ class SongzaAltsApp:
                 label_map[uname.lower()] = (uname, "")
         return label_map
 
+    def _toggle_human_afk(self) -> None:
+        self.human_afk_enabled = not self.human_afk_enabled
+        self.human_afk_toggle.set_state(self.human_afk_enabled)
+        self._afk_due_ts.clear()
+        self._save_settings()
+        if self.human_afk_enabled:
+            self._set_toast("Human-Like Anti-AFK ON (staggered)", self.IOS_GREEN)
+            self._log("Human-Like Anti-AFK enabled (per-alt staggered schedule + varied camera)", "ok")
+        else:
+            self._next_keepalive_ts = time.monotonic() + 60.0
+            self._set_toast("Human-Like Anti-AFK OFF (classic sync)", self.MUTED)
+            self._log("Human-Like Anti-AFK disabled (classic synchronized Anti-AFK)", "info")
+
     def _toggle_badges(self) -> None:
         self.badges_enabled = not self.badges_enabled
         self.badge_toggle.set_state(self.badges_enabled)
@@ -5152,6 +5305,7 @@ class SongzaAltsApp:
 
         self.anti_afk_enabled = True
         self._save_settings()
+        self._afk_due_ts.clear()
         self._next_keepalive_ts = time.monotonic() + 45.0
         total_w = len(wins)
         self.root.after(0, lambda: (
@@ -5167,6 +5321,7 @@ class SongzaAltsApp:
         self.anti_afk_enabled = target
         self._save_settings()
         if target:
+            self._afk_due_ts.clear()
             self._next_keepalive_ts = time.monotonic() + 90.0
         self.root.after(0, lambda: (
             self.afk_toggle.set_state(target),
@@ -5179,7 +5334,7 @@ class SongzaAltsApp:
 
     # ==================== TRIPLE-GUARD ANTI-AFK ENGINE ====================
 
-    def _get_user_idle_seconds(self) -> float:
+    def _get_last_input_tick(self) -> Optional[int]:
         try:
             class LASTINPUTINFO(ctypes.Structure):
                 _fields_ = [("cbSize", wt.UINT), ("dwTime", wt.DWORD)]
@@ -5187,12 +5342,44 @@ class SongzaAltsApp:
             lii = LASTINPUTINFO()
             lii.cbSize = ctypes.sizeof(LASTINPUTINFO)
             if ctypes.windll.user32.GetLastInputInfo(ctypes.byref(lii)):
-                now_ms = ctypes.windll.kernel32.GetTickCount() & 0xFFFFFFFF
-                diff_ms = (now_ms - lii.dwTime) & 0xFFFFFFFF
-                return diff_ms / 1000.0
+                return int(lii.dwTime) & 0xFFFFFFFF
         except Exception:
             pass
-        return 0.0
+        return None
+
+    def _get_user_idle_seconds(self) -> float:
+        tick = self._get_last_input_tick()
+        if tick is None:
+            return 0.0
+        try:
+            now_ms = ctypes.windll.kernel32.GetTickCount() & 0xFFFFFFFF
+            return ((now_ms - tick) & 0xFFFFFFFF) / 1000.0
+        except Exception:
+            return 0.0
+
+    def _record_synthetic_input_tick(self) -> None:
+        self._last_synth_tick = self._get_last_input_tick()
+        self._last_synth_cursor = self._get_cursor_pos()
+
+    def _is_user_idle_for_focus_sweep(self, threshold_s: float = 25.0) -> bool:
+        """True if user is genuinely idle >= threshold_s, ignoring our own recent SendInput pulses."""
+        tick = self._get_last_input_tick()
+        if tick is None:
+            return False
+        now_ms = ctypes.windll.kernel32.GetTickCount() & 0xFFFFFFFF
+        idle_s = ((now_ms - tick) & 0xFFFFFFFF) / 1000.0
+        if idle_s >= threshold_s:
+            self._user_was_idle = True
+            return True
+        if self._user_was_idle and self._last_synth_tick is not None:
+            dt_fwd = (tick - self._last_synth_tick) & 0xFFFFFFFF
+            dt_bwd = (self._last_synth_tick - tick) & 0xFFFFFFFF
+            if min(dt_fwd, dt_bwd) <= 500:
+                cx, cy = self._get_cursor_pos()
+                if abs(cx - self._last_synth_cursor[0]) <= 14 and abs(cy - self._last_synth_cursor[1]) <= 14:
+                    return True
+        self._user_was_idle = False
+        return False
 
     def _get_cursor_pos(self) -> tuple[int, int]:
         try:
@@ -5203,8 +5390,16 @@ class SongzaAltsApp:
             pass
         return (0, 0)
 
-    def _send_os_f13_tap(self, hold_s: float = 0.16) -> bool:
-        """Send a real OS-level VK_F13 keypress via SendInput (harmless key, 100% resets Roblox idle)."""
+    def _post_key_lparam(self, scan: int, extended: bool = False, keyup: bool = False) -> int:
+        val = 1 | ((int(scan) & 0xFF) << 16)
+        if extended:
+            val |= (1 << 24)
+        if keyup:
+            val |= (1 << 30) | (1 << 31)
+        return ctypes.c_long(val).value
+
+    def _send_os_key_tap(self, vk: int, scan: int, hold_s: float = 0.16, extended: bool = False) -> bool:
+        """Send a real OS-level keypress via SendInput and record tick so staggered idle detection stays accurate."""
         try:
             class KEYBDINPUT(ctypes.Structure):
                 _fields_ = [
@@ -5222,14 +5417,15 @@ class SongzaAltsApp:
                 _fields_ = [("type", wt.DWORD), ("u", _INPUT_UNION)]
 
             INPUT_KEYBOARD = 1
+            KEYEVENTF_EXTENDEDKEY = 0x0001
             KEYEVENTF_KEYUP = 0x0002
-            VK_F13 = 0x7C
-            SCAN_F13 = 0x64
+            dn_flags = KEYEVENTF_EXTENDEDKEY if extended else 0
+            up_flags = dn_flags | KEYEVENTF_KEYUP
 
             dn = INPUT(type=INPUT_KEYBOARD)
-            dn.u.ki = KEYBDINPUT(wVk=VK_F13, wScan=SCAN_F13, dwFlags=0, time=0, dwExtraInfo=0)
+            dn.u.ki = KEYBDINPUT(wVk=int(vk), wScan=int(scan), dwFlags=dn_flags, time=0, dwExtraInfo=0)
             up = INPUT(type=INPUT_KEYBOARD)
-            up.u.ki = KEYBDINPUT(wVk=VK_F13, wScan=SCAN_F13, dwFlags=KEYEVENTF_KEYUP, time=0, dwExtraInfo=0)
+            up.u.ki = KEYBDINPUT(wVk=int(vk), wScan=int(scan), dwFlags=up_flags, time=0, dwExtraInfo=0)
 
             u32 = ctypes.windll.user32
             if u32.SendInput(1, ctypes.byref(dn), ctypes.sizeof(INPUT)) != 1:
@@ -5237,9 +5433,14 @@ class SongzaAltsApp:
             time.sleep(hold_s)
             if u32.SendInput(1, ctypes.byref(up), ctypes.sizeof(INPUT)) != 1:
                 return False
+            self._record_synthetic_input_tick()
             return True
         except Exception:
             return False
+
+    def _send_os_f13_tap(self, hold_s: float = 0.16) -> bool:
+        """Send a real OS-level VK_F13 keypress via SendInput (harmless key, 100% resets Roblox idle)."""
+        return self._send_os_key_tap(0x7C, 0x64, hold_s=hold_s, extended=False)
 
     def _force_focus_hwnd(self, hwnd: int, timeout_s: float = 0.22, allow_slow: bool = False) -> bool:
         """Reliably bring a non-minimized, non-hung Roblox window to foreground via AttachThreadInput."""
@@ -5375,27 +5576,49 @@ class SongzaAltsApp:
                 # For woken headless windows, enforce >=450ms key hold regardless of custom_fps so multiple frames register input!
                 hl_hold = max(sil_hold, 0.45)
                 ok_map = {h: True for h, *_ in active}
-                for wave in range(2):
-                    if self._keepalive_stop_evt.is_set():
-                        break
-                    hold = hl_hold if wave == 0 else min(0.25, hl_hold)
+                if self.human_afk_enabled:
                     for hwnd, _p, _wh, _or, cx, cy in active:
-                        ok_map[hwnd] = bool(post(hwnd, WM_MOUSEMOVE, 0, (cy << 16) | ((cx + wave) & 0xFFFF))) and ok_map[hwnd]
-                        ok_map[hwnd] = bool(post(hwnd, WM_MOUSEMOVE, 0, (cy << 16) | ((cx + 2 + wave) & 0xFFFF))) and ok_map[hwnd]
-                        ok_map[hwnd] = bool(post(hwnd, WM_KEYDOWN, VK_F13, lp_f13_dn)) and ok_map[hwnd]
-                        ok_map[hwnd] = bool(post(hwnd, WM_KEYDOWN, 0x27, lp_r_dn)) and ok_map[hwnd]
-                    time.sleep(hold)
-                    for hwnd, *_ in active:
-                        ok_map[hwnd] = bool(post(hwnd, WM_KEYUP, 0x27, lp_r_up)) and ok_map[hwnd]
-                        ok_map[hwnd] = bool(post(hwnd, WM_KEYUP, VK_F13, lp_f13_up)) and ok_map[hwnd]
-                    time.sleep(0.045)
-                    for hwnd, *_ in active:
-                        ok_map[hwnd] = bool(post(hwnd, WM_KEYDOWN, 0x25, lp_l_dn)) and ok_map[hwnd]
-                    time.sleep(hold)
-                    for hwnd, *_ in active:
-                        ok_map[hwnd] = bool(post(hwnd, WM_KEYUP, 0x25, lp_l_up)) and ok_map[hwnd]
-                    if wave == 0:
+                        if self._keepalive_stop_evt.is_set():
+                            break
+                        seq = self._afk_pulse_seq.get(hwnd, 0)
+                        plan = build_human_afk_plan(hwnd, seq, min_hold_s=hl_hold, session_salt=self._afk_session_salt)
+                        for dx, dy in plan["mouse_offsets"]:
+                            mx = max(8, cx + dx)
+                            my = max(8, cy + dy)
+                            ok_map[hwnd] = bool(post(hwnd, WM_MOUSEMOVE, 0, ((my & 0xFFFF) << 16) | (mx & 0xFFFF))) and ok_map[hwnd]
+                        f_vk, f_sc, f_ext, f_hold = plan["f13"]
+                        ok_map[hwnd] = bool(post(hwnd, WM_KEYDOWN, f_vk, self._post_key_lparam(f_sc, f_ext, False))) and ok_map[hwnd]
+                        time.sleep(max(hl_hold, f_hold))
+                        ok_map[hwnd] = bool(post(hwnd, WM_KEYUP, f_vk, self._post_key_lparam(f_sc, f_ext, True))) and ok_map[hwnd]
+                        for vk, sc, ext, hold_s, pause_s in plan["steps"]:
+                            if self._keepalive_stop_evt.is_set():
+                                break
+                            ok_map[hwnd] = bool(post(hwnd, WM_KEYDOWN, vk, self._post_key_lparam(sc, ext, False))) and ok_map[hwnd]
+                            time.sleep(hold_s)
+                            ok_map[hwnd] = bool(post(hwnd, WM_KEYUP, vk, self._post_key_lparam(sc, ext, True))) and ok_map[hwnd]
+                            time.sleep(pause_s)
+                else:
+                    for wave in range(2):
+                        if self._keepalive_stop_evt.is_set():
+                            break
+                        hold = hl_hold if wave == 0 else min(0.25, hl_hold)
+                        for hwnd, _p, _wh, _or, cx, cy in active:
+                            ok_map[hwnd] = bool(post(hwnd, WM_MOUSEMOVE, 0, (cy << 16) | ((cx + wave) & 0xFFFF))) and ok_map[hwnd]
+                            ok_map[hwnd] = bool(post(hwnd, WM_MOUSEMOVE, 0, (cy << 16) | ((cx + 2 + wave) & 0xFFFF))) and ok_map[hwnd]
+                            ok_map[hwnd] = bool(post(hwnd, WM_KEYDOWN, VK_F13, lp_f13_dn)) and ok_map[hwnd]
+                            ok_map[hwnd] = bool(post(hwnd, WM_KEYDOWN, 0x27, lp_r_dn)) and ok_map[hwnd]
+                        time.sleep(hold)
+                        for hwnd, *_ in active:
+                            ok_map[hwnd] = bool(post(hwnd, WM_KEYUP, 0x27, lp_r_up)) and ok_map[hwnd]
+                            ok_map[hwnd] = bool(post(hwnd, WM_KEYUP, VK_F13, lp_f13_up)) and ok_map[hwnd]
                         time.sleep(0.045)
+                        for hwnd, *_ in active:
+                            ok_map[hwnd] = bool(post(hwnd, WM_KEYDOWN, 0x25, lp_l_dn)) and ok_map[hwnd]
+                        time.sleep(hold)
+                        for hwnd, *_ in active:
+                            ok_map[hwnd] = bool(post(hwnd, WM_KEYUP, 0x25, lp_l_up)) and ok_map[hwnd]
+                        if wave == 0:
+                            time.sleep(0.045)
 
                 now_m = time.monotonic()
                 hits = 0
@@ -5490,6 +5713,18 @@ class SongzaAltsApp:
                 time.sleep(0.04)
                 eff_hold1 = max(f13_hold, 0.45) if is_hl else f13_hold
                 eff_hold2 = max(confirm_hold, 0.18) if is_hl else confirm_hold
+                if self.human_afk_enabled:
+                    seq = self._afk_pulse_seq.get(hwnd, 0)
+                    plan = build_human_afk_plan(hwnd, seq, min_hold_s=eff_hold1, session_salt=self._afk_session_salt)
+                    ok_all = True
+                    for vk, sc, ext, hold_s, pause_s in plan["steps"]:
+                        ok_all = self._send_os_key_tap(vk, sc, hold_s=hold_s, extended=ext) and ok_all
+                        time.sleep(pause_s)
+                    f_vk, f_sc, f_ext, f_hold = plan["f13"]
+                    ok_all = self._send_os_key_tap(f_vk, f_sc, hold_s=max(eff_hold2, f_hold), extended=f_ext) and ok_all
+                    if ok_all:
+                        self._headless_last_wake_ts[hwnd] = time.monotonic()
+                    return ok_all
                 ok1 = self._send_os_f13_tap(hold_s=eff_hold1)
                 time.sleep(0.05)
                 ok2 = self._send_os_f13_tap(hold_s=eff_hold2)
@@ -5556,6 +5791,24 @@ class SongzaAltsApp:
 
             _f13_h, _cf_h, sil_hold, _fto = self._calc_afk_timings()
             ok_all = True
+            if self.human_afk_enabled:
+                seq = self._afk_pulse_seq.get(hwnd, 0)
+                plan = build_human_afk_plan(hwnd, seq, min_hold_s=sil_hold, session_salt=self._afk_session_salt)
+                for dx, dy in plan["mouse_offsets"]:
+                    mx = max(8, cx + dx)
+                    my = max(8, cy + dy)
+                    ok_all = bool(post(hwnd, WM_MOUSEMOVE, 0, ((my & 0xFFFF) << 16) | (mx & 0xFFFF))) and ok_all
+                    time.sleep(0.025)
+                f_vk, f_sc, f_ext, f_hold = plan["f13"]
+                ok_all = bool(post(hwnd, WM_KEYDOWN, f_vk, self._post_key_lparam(f_sc, f_ext, False))) and ok_all
+                time.sleep(f_hold)
+                ok_all = bool(post(hwnd, WM_KEYUP, f_vk, self._post_key_lparam(f_sc, f_ext, True))) and ok_all
+                for vk, sc, ext, hold_s, pause_s in plan["steps"]:
+                    ok_all = bool(post(hwnd, WM_KEYDOWN, vk, self._post_key_lparam(sc, ext, False))) and ok_all
+                    time.sleep(hold_s)
+                    ok_all = bool(post(hwnd, WM_KEYUP, vk, self._post_key_lparam(sc, ext, True))) and ok_all
+                    time.sleep(pause_s)
+                return ok_all
             for wave in range(2):
                 hold = sil_hold if wave == 0 else min(0.22, sil_hold)
                 ok_all = bool(post(hwnd, WM_MOUSEMOVE, 0, (cy << 16) | ((cx + wave) & 0xFFFF))) and ok_all
@@ -5575,12 +5828,20 @@ class SongzaAltsApp:
         except Exception:
             return False
 
-    def _pulse_all_roblox_windows(self, stagger_s: float = 0.6, allow_focus_sweep: bool = False) -> tuple[int, int, str]:
-        wins = self._collect_roblox_windows_detailed()
+    def _pulse_all_roblox_windows(
+        self,
+        stagger_s: float = 0.6,
+        allow_focus_sweep: bool = False,
+        target_wins: Optional[list[tuple[int, int, str]]] = None,
+    ) -> tuple[int, int, str]:
+        wins = list(target_wins) if target_wins is not None else self._collect_roblox_windows_detailed()
         total = len(wins)
         if total == 0:
-            self._last_pulse_count = 0
+            if target_wins is None:
+                self._last_pulse_count = 0
             return (0, 0, "none")
+        if self.human_afk_enabled and total > 1:
+            random.shuffle(wins)
 
         u32 = ctypes.windll.user32
         orig_fg = u32.GetForegroundWindow()
@@ -5679,10 +5940,37 @@ class SongzaAltsApp:
             mode_lbl = f"Sil-Wake{hl_tag}" if pending_headless_silent else "Silent"
         return (total_hits, total, mode_lbl)
 
+    def _sync_staggered_afk_schedule(self, wins: list[tuple[int, int, str]], now: float, min_lead_s: float = 35.0) -> None:
+        live_hwnds = {h for h, _p, _t in wins}
+        for stale in list(self._afk_due_ts.keys()):
+            if stale not in live_hwnds:
+                self._afk_due_ts.pop(stale, None)
+                self._afk_pulse_seq.pop(stale, None)
+        total = len(wins)
+        for h, _p, _t in wins:
+            if h not in self._afk_due_ts:
+                seq = self._afk_pulse_seq.get(h, 0)
+                self._afk_due_ts[h] = schedule_distinct_due_ts(
+                    h, seq, now, self._afk_due_ts,
+                    initial=True, total_windows=total,
+                    min_lead_s=min_lead_s, base_s=float(self._keepalive_interval_s),
+                )
+        if self._afk_due_ts:
+            self._next_keepalive_ts = min(self._afk_due_ts.values())
+
     def _act_pulse_now(self) -> str:
-        hit, total, mode_lbl = self._pulse_all_roblox_windows(stagger_s=0.12, allow_focus_sweep=True)
-        self._next_keepalive_ts = time.monotonic() + self._keepalive_interval_s
-        self._log(f"Anti-AFK manual pulse: {hit}/{total} clients refreshed ({mode_lbl})", "ok" if hit == total else "warn")
+        wins = self._collect_roblox_windows_detailed()
+        hit, total, mode_lbl = self._pulse_all_roblox_windows(stagger_s=0.12, allow_focus_sweep=True, target_wins=wins)
+        now = time.monotonic()
+        if self.human_afk_enabled and wins:
+            self._afk_due_ts.clear()
+            for h, _p, _t in wins:
+                self._afk_pulse_seq[h] = self._afk_pulse_seq.get(h, 0) + 1
+            self._sync_staggered_afk_schedule(wins, now, min_lead_s=60.0)
+        else:
+            self._next_keepalive_ts = now + self._keepalive_interval_s
+        mode_tag = f"Human/{mode_lbl}" if self.human_afk_enabled else mode_lbl
+        self._log(f"Anti-AFK manual pulse: {hit}/{total} clients refreshed ({mode_tag})", "ok" if hit == total else "warn")
         return f"Anti-AFK refreshed {hit}/{total} clients"
 
     def _start_keepalive_thread(self) -> None:
@@ -5692,17 +5980,54 @@ class SongzaAltsApp:
                     break
                 if not self.anti_afk_enabled:
                     continue
-                if time.monotonic() < self._next_keepalive_ts:
+                now = time.monotonic()
+                if self.human_afk_enabled:
+                    wins = self._collect_roblox_windows_detailed()
+                    if not wins:
+                        self._afk_due_ts.clear()
+                        self._next_keepalive_ts = now + 60.0
+                        continue
+                    self._sync_staggered_afk_schedule(wins, now, min_lead_s=35.0)
+                    due_wins = [(h, p, t) for (h, p, t) in wins if self._afk_due_ts.get(h, now + 999.0) <= now]
+                    if not due_wins:
+                        continue
+                    use_real_f13 = self._is_user_idle_for_focus_sweep(25.0)
+                    lbl = "Human OS" if use_real_f13 else "Human Silent"
+                    self.root.after(0, lambda n=len(due_wins), tot=len(wins), l=lbl: self.afk_sub.configure(text=f"{l} • {n}/{tot} due…", fg=self.IOS_SKY))
+                    hit, total, mode_lbl = self._pulse_all_roblox_windows(
+                        stagger_s=0.18 if use_real_f13 else 0.35,
+                        allow_focus_sweep=use_real_f13,
+                        target_wins=due_wins,
+                    )
+                    done_now = time.monotonic()
+                    for h, _p, _t in due_wins:
+                        seq = self._afk_pulse_seq.get(h, 0) + 1
+                        self._afk_pulse_seq[h] = seq
+                        self._afk_due_ts[h] = schedule_distinct_due_ts(
+                            h, seq, done_now, self._afk_due_ts,
+                            initial=False, total_windows=len(wins),
+                            min_lead_s=35.0, base_s=float(self._keepalive_interval_s),
+                        )
+                    self._last_pulse_count = len(self._afk_due_ts)
+                    if self._afk_due_ts:
+                        self._next_keepalive_ts = min(self._afk_due_ts.values())
+                    if total > 0:
+                        tag = "ok" if hit == total else "warn"
+                        extra = "" if use_real_f13 else " (silent)"
+                        self._log(f"Human AFK: {hit}/{total} due client(s) refreshed [{mode_lbl}]{extra}", tag)
                     continue
-                wins = self._collect_roblox_windows()
-                if not wins:
-                    self._next_keepalive_ts = time.monotonic() + 120.0
+
+                if now < self._next_keepalive_ts:
+                    continue
+                wins_simple = self._collect_roblox_windows()
+                if not wins_simple:
+                    self._next_keepalive_ts = now + 120.0
                     continue
                 # True OS F13 sweep automatically runs when user is idle >= 25s (guaranteed Roblox idle reset!)
                 idle_s = self._get_user_idle_seconds()
                 use_real_f13 = idle_s >= 25.0
                 lbl = "F13 Sweeping" if use_real_f13 else "Silent Pulsing"
-                self.root.after(0, lambda n=len(wins), l=lbl: self.afk_sub.configure(text=f"{l} {n} windows…", fg=self.IOS_SKY))
+                self.root.after(0, lambda n=len(wins_simple), l=lbl: self.afk_sub.configure(text=f"{l} {n} windows…", fg=self.IOS_SKY))
                 hit, total, mode_lbl = self._pulse_all_roblox_windows(
                     stagger_s=0.12 if use_real_f13 else 0.4,
                     allow_focus_sweep=use_real_f13,
@@ -5720,7 +6045,13 @@ class SongzaAltsApp:
             if self.anti_afk_enabled:
                 rem = max(0, int(self._next_keepalive_ts - time.monotonic()))
                 m, s = divmod(rem, 60)
-                if self._last_pulse_count > 0:
+                if self.human_afk_enabled:
+                    tracked = len(self._afk_due_ts)
+                    if tracked > 0:
+                        txt = f"Human • Next alt in {m}m {s:02d}s ({tracked} alts)"
+                    else:
+                        txt = f"Human • Next check in {m}m {s:02d}s"
+                elif self._last_pulse_count > 0:
                     txt = f"Active • Next check in {m}m {s:02d}s ({self._last_pulse_count} ok)"
                 else:
                     txt = f"Active • Next check in {m}m {s:02d}s"
