@@ -15,7 +15,7 @@ import tkinter as tk
 import urllib.request
 from typing import Any, Callable, Optional
 
-GITHUB_RAW_BASE = "https://raw.githubusercontent.com/bryzxc1/SongzaALTS-Portable/main"
+GITHUB_RAW_BASE = "https://raw.githubusercontent.com/bryzxc1/SongzaALTS/main"
 ROALT_EXE = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs", "RoALT", "RoALT.exe")
 ROBLOX_SETTINGS_XML = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Roblox", "GlobalBasicSettings_13.xml")
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
